@@ -168,7 +168,7 @@
   .chip .pd{width:8px;height:8px;border-radius:3px}
   .chip .nm{font-size:13px}
   .chip .vl{font-family:ui-monospace,'SF Mono',Menlo,Monaco,monospace;font-size:13px;color:var(--mute)}
-  .ccbrow{display:grid;grid-template-columns:1fr .68fr .45fr .6fr .62fr .62fr .68fr .62fr auto;gap:8px;align-items:start;padding:9px 0;border-bottom:1px solid var(--line)}
+  .ccbrow{display:grid;grid-template-columns:.85fr .68fr .5fr .62fr .62fr .58fr .85fr .66fr .6fr auto;gap:8px;align-items:start;padding:9px 0;border-bottom:1px solid var(--line)}
   /* Every column starts at the same height so the small labels line up; the delete button sits level with the boxes. */
   .ccbrow>div:last-child{align-self:end}
   .ccbrow:last-of-type{border-bottom:none}
@@ -176,6 +176,7 @@
   .ccbrow input{width:100%}
   .ccbrow .intv{display:block;padding-top:8px;font-family:ui-monospace,'SF Mono',Menlo,Monaco,monospace;font-size:13px;color:var(--card)}
   .ccbrow .btag{font-size:9px;letter-spacing:.3px;color:var(--faint);border:1px solid var(--line);border-radius:20px;padding:0 5px;text-transform:none}
+  .ccbrow .availx{display:block;font-size:10.5px;color:var(--mute);margin-top:2px;line-height:1.4;white-space:pre-line}
   .ccbrow .btag.act{color:var(--income);border-color:rgba(63,174,106,.45)}
   @media(max-width:760px){.ccbrow{grid-template-columns:1fr 1fr 1fr}.ccbrow>div:last-child{grid-column:1/-1;text-align:right;margin-top:2px}}
   [hidden]{display:none!important}

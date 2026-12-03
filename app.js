@@ -744,7 +744,7 @@ function paycheckPeriods(vi){
   const pool=[];
   [vi,vi+1].forEach(v=>{
     const ym=idxToYM(v);
-    calItems(v).forEach(i=>{if(i.day!=null)pool.push({sect:i.sect,name:i.name,amount:i.amount,est:i.est,day:i.day,vi:v,n:dayNum(ym.y,ym.m,i.day)});});
+    calItems(v).forEach(i=>{if(i.day!=null)pool.push({sect:i.sect,id:i.id,name:i.name,amount:i.amount,est:i.est,day:i.day,vi:v,n:dayNum(ym.y,ym.m,i.day)});});
   });
   return paydaysIn(vi).map(d=>{
     const start=dayNum(y,m,d),end=start+e;
@@ -752,6 +752,22 @@ function paycheckPeriods(vi){
     const total=items.reduce((s,i)=>s+i.amount,0);
     return {day:d,vi,start,end,items,total,left:amt-total};
   });
+}
+// What a month's paychecks leave to pay one card. Each check keeps what's left after every
+// dated bill in its window (rent paid ahead and other cards' payments included) and an
+// even share of the month's spending with no date (groceries, discretionary). This card's
+// own payment is added back, since that is what the money is for. Money already sitting in
+// checking isn't counted. Returns the total and each check's part.
+function cardAvailable(c,vi){
+  const periods=paycheckPeriods(vi);
+  if(!periods.length)return {total:0,checks:[]};
+  const undated=calItems(vi).filter(i=>i.day==null&&!(i.sect==='cardpay'&&i.id===c.id)).reduce((t,i)=>t+i.amount,0);
+  const share=undated/periods.length;
+  const checks=periods.map(p=>{
+    const own=p.items.filter(i=>i.sect==='cardpay'&&i.id===c.id).reduce((t,i)=>t+i.amount,0);
+    return {day:p.day,amt:p.left+own-share};
+  });
+  return {total:checks.reduce((t,x)=>t+x.amt,0),checks};
 }
 // ---------- Running checking balance ----------
 // Starts from the balance you entered and walks forward a day at a time: paychecks in,
@@ -1249,6 +1265,7 @@ function renderCardBalances(){
   const rows=S.ccBalances.map(c=>{
     const hasOv=c.payMonths&&c.payMonths[key]!=null;
     const dueOv=c.dueMonths&&Object.prototype.hasOwnProperty.call(c.dueMonths,key);
+    const availTitle=`What your ${esc(mLabel)} paychecks leave for this card after every bill in their window (rent and other card payments included) and an even share of the month's spending with no due day. Shown by paycheck below. Money already in checking isn't counted.`;
     const dueTitle=c.dueDay==null
       ?'Day of the month this card\'s payment comes out. The first day you set is used for every month.'
       :`Day this card's payment comes out in ${esc(mLabel)}. Changing it moves ${esc(mLabel)} only; other months keep the ${ord(c.dueDay)}.`;
@@ -1263,6 +1280,7 @@ function renderCardBalances(){
     <div><span class="lab" style="cursor:help" title="${dueTitle}">Due day <span class="btag" id="ccbduetag_${c.id}" style="display:${dueOv?'inline':'none'}">${esc(mLabel)} only</span></span><input class="mono" type="number" inputmode="numeric" min="1" max="31" value="${esc(cardDueDay(c,selIdx)||'')}" placeholder="—" title="${dueTitle}" data-input="ccbDueInput('${c.id}',this.value)"><button class="lnk" id="ccbdueall_${c.id}" style="display:${dueOv?'inline':'none'};font-size:11px;margin-top:3px" title="Make this day the normal due day for every month" data-click="ccbDueAll('${c.id}')">use every month</button></div>
     <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off.">Payment $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(c.payment||'')}" placeholder="0" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off." data-input="ccbInput('${c.id}','payment',this.value)"></div>
     <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate.">${esc(mLabel)} $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(hasOv?c.payMonths[key]:'')}" placeholder="${c.payment||0}" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate." data-input="ccbMonthInput('${c.id}',this.value)"></div>
+    <div><span class="lab" style="color:var(--income);cursor:help" title="${availTitle}">${esc(mLabel)} available</span><span class="intv" id="ccbavail_${c.id}" title="${availTitle}" style="color:var(--income)">$0.00</span><span class="availx" id="ccbavailx_${c.id}"></span></div>
     <div><span class="lab" style="color:var(--income);cursor:help" title="What's left on this card once ${esc(mLabel)}'s payment goes through. This is the figure next month builds on.">After pay</span><span class="intv" id="ccbafter_${c.id}" style="color:var(--income)">$0.00</span></div>
     <div><span class="lab">Interest/mo</span><span class="intv" id="ccbint_${c.id}">$0.00</span></div>
     <div style="text-align:right"><button class="icon-btn" title="remove" data-click="ccbDel('${c.id}')">🗑</button></div>
@@ -1312,6 +1330,13 @@ function ccbRecalc(){
     // the actual/proj marker can flip without a full row re-render, so patch it in place
     const tag=document.getElementById('ccbtag_'+c.id);
     if(tag){const act=balanceIsActual(c,selIdx);tag.textContent=act?'actual':'proj';tag.classList.toggle('act',act);}
+    const av=document.getElementById('ccbavail_'+c.id), avx=document.getElementById('ccbavailx_'+c.id);
+    if(av){
+      const a=cardAvailable(c,selIdx), over=cardCashPay(c,selIdx)>a.total+0.005, mo=MON[idxToYM(selIdx).m];
+      av.textContent=a.checks.length?(a.total<0?'−'+fmt(-a.total):fmt(a.total)):'—';
+      av.style.color=(over||a.total<0)?'var(--card)':'var(--income)';
+      if(avx)avx.textContent=a.checks.map(x=>`${mo} ${x.day} check: ${x.amt<0?'−'+fmt0(-x.amt):fmt0(x.amt)}`).join('\n')+(over?`\n${fmt0(cardCashPay(c,selIdx))} planned is more`:'');
+    }
     totB+=bal; totI+=i; totP+=cardCashPay(c,selIdx);
   });
   document.getElementById('ccBalTot').innerHTML=`${fmt(totB)} balance ${mLab} · ${fmt(totI)}/mo interest · ${fmt(totP)}/mo paid`;
@@ -1437,7 +1462,7 @@ window.ccbDueInput=(id,val)=>{
   if(c.dueDay==null||ccbDueNew.has(id)){ccbDueNew.add(id);c.dueDay=ok?d:null;delete c.dueMonths[key];}
   else if(ok&&d!==c.dueDay)c.dueMonths[key]=d;
   else delete c.dueMonths[key];
-  ccbDuePatch(c);renderHeader();
+  ccbDuePatch(c);renderHeader();ccbRecalc();
   clearTimeout(ccbT);ccbT=setTimeout(save,400);
 };
 // Shows or hides the "<Month> only" tag and the "use every month" link without redrawing the
