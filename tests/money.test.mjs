@@ -146,6 +146,18 @@ test('calendar shows card payments, not card charges', () => {
   assert.equal(JSON.stringify(names), '["Visa payment"]');
 });
 
+test('a card due day moved for one month moves only that month', () => {
+  // made-up card: normally due on the 30th, moved to the 20th for one forecast month
+  const a = loadApp(); const cur = a.curIdx(); const moved = cur + 2;
+  a.use(base({ ccBalances: [{ id: 'c', name: 'Visa', apr: 0, payment: 100, dueDay: 30,
+    dueMonths: { [a.ymKey(moved)]: 20 }, balanceMonths: { [a.ymKey(cur)]: 5000 } }] }));
+  const day = vi => a.calItems(vi).find(i => i.sect === 'cardpay').day;
+  // the normal day, or the month's last day if the month is shorter than 30 days
+  const normal = vi => { const [y, m] = a.ymKey(vi).split('-').map(Number); return Math.min(30, new Date(Date.UTC(y, m, 0)).getUTCDate()); };
+  assert.equal(day(moved), 20);
+  for (const vi of [cur, cur + 1, cur + 3, cur + 4]) assert.equal(day(vi), normal(vi), `month ${a.ymKey(vi)} keeps the normal due day`);
+});
+
 test('running balance: paychecks in, bills out', () => {
   const a = loadApp(); const t = a.todayNum();
   a.use(base({ recurring: [] , checking: { amount: 1000, date: a.todayISO() } }));
