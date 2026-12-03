@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,cardAvailable,evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -184,6 +184,37 @@ test('typing a due day while viewing a month changes only that month', () => {
   typeIn('c', '18'); a.window.ccbDueAll('c');
   assert.equal(a.S.ccBalances[0].dueDay, 18);
   assert.equal(day(cur + 3, 'c'), 18);
+});
+
+test("what a month's paychecks leave to pay a card", () => {
+  // Made-up numbers. Paydays every 14 days from 2026-09-04 put January 2027's checks on the
+  // 8th and 22nd: the Jan 8 check covers Jan 8-21, the Jan 22 check covers Jan 22 - Feb 4.
+  const a = loadApp(); const jan = a.mi(2027, 0);
+  a.use(base({
+    recurring: [
+      { id: 'rent', name: 'Rent', amount: 1500, day: 1, paidEarly: true },   // Feb 1 rent, from the Jan 22 check
+      { id: 'ph', name: 'Phone', amount: 100, day: 15 },                     // Jan 15, Jan 8 check
+      { id: 'gr', name: 'Groceries', amount: 400, day: null, variable: true } // no date: $200 per check
+    ],
+    ccBalances: [
+      { id: 'A', name: 'Apple', apr: 0, payment: 0, dueDay: 20, payMonths: { '2027-01': 1000 } }, // its own payment
+      { id: 'B', name: 'Other', apr: 0, payment: 0, dueDay: 28, payMonths: { '2027-01': 100 } },  // Jan 28, Jan 22 check
+    ],
+  }));
+  const card = id => a.S.ccBalances.find(c => c.id === id);
+  const av = a.cardAvailable(card('A'), jan);
+  assert.equal(JSON.stringify(av.checks.map(x => x.day)), "[8,22]");
+  assert.equal(av.checks[0].amt, 2000 - 100 - 200);        // 1700
+  assert.equal(av.checks[1].amt, 2000 - 1500 - 100 - 200); // 200
+  assert.equal(av.total, 1900);
+  // the card's own planned payment doesn't change what's available for it
+  card('A').payMonths['2027-01'] = 5000;
+  assert.equal(a.cardAvailable(card('A'), jan).total, 1900);
+  // the other card's payment, and spending with no date, both come out of it
+  card('B').payMonths['2027-01'] = 150;
+  assert.equal(a.cardAvailable(card('A'), jan).total, 1850);
+  a.S.recurring.find(i => i.id === 'gr').amount = 600;
+  assert.equal(a.cardAvailable(card('A'), jan).total, 1650);
 });
 
 test('running balance: paychecks in, bills out', () => {
