@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,cardAvailable,checkEnds,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,cardSafePay,checkEnds,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -211,19 +211,20 @@ test("each check shows one number: what's left after every bill and spending", (
   //   May 8:  2000 - phone 100 - Apple 1000 - half the $400 budget = 700
   //   May 22: 700 + 2000 - rent 1500 - other card 100 - 200        = 900
   assert.equal(JSON.stringify(ends()), '[700,900]');
-  // Apple can take its $1,000 plus the low point ($700): $1,700
-  let av = a.cardAvailable(card('A'), may);
-  assert.equal(av.spare, 700); assert.equal(av.total, 1700);
-  // planning more than fits shows as short, by the same amount the check comes up short
+  // the month adds 700 + 200 = 900 after everything; with no balance entered the low point
+  // ($700 by May 21) caps it: safe to pay Apple = its $1,000 + 700
+  let sp = a.cardSafePay(card('A'), may);
+  assert.equal(sp.left, 900); assert.equal(sp.safe, 1700); assert.equal(sp.state, 'ok');
+  // planning more than fits: a day goes short, and safe to pay doesn't move
   card('A').payMonths[MAY] = 5000;
-  av = a.cardAvailable(card('A'), may);
-  assert.equal(av.spare, -3300); assert.equal(av.total, 1700);
+  sp = a.cardSafePay(card('A'), may);
+  assert.equal(sp.state, 'short'); assert.equal(sp.low, -3300); assert.equal(sp.safe, 1700);
   assert.equal(JSON.stringify(ends()), '[-3300,-3100]');
   card('A').payMonths[MAY] = 1000;
   // more spending lowers every check from the one it falls on
   a.S.recurring.find(i => i.id === 'gr').amount = 600;
   assert.equal(JSON.stringify(ends()), '[600,700]'); // 2000-1100-300; 600+2000-1600-300
-  assert.equal(a.cardAvailable(card('A'), may).total, 1600);
+  assert.equal(a.cardSafePay(card('A'), may).safe, 1600);
 });
 
 test('logged purchases count on the day they happened; only the unspent budget is held back', () => {
@@ -262,6 +263,28 @@ test('with a checking balance, money carried over counts and earlier months are 
   //   May 22: 1160 + 2000 - 1600 - 170 = 1390
   assert.equal(JSON.stringify(ce.checks.map(x => x.carry)), '[500,1160]');
   assert.equal(JSON.stringify(ce.checks.map(x => x.bal)), '[1160,1390]');
+});
+
+test('safe to pay never spends the cushion already in checking', () => {
+  // made-up: $1,500 in checking on May 1, Apple planned at $2,000 on May 20
+  const a = loadApp(); const may = a.mi(2043, 4);
+  availSetup(a);
+  a.S.checking = { amount: 1500, date: '2043-05-01' };
+  const apple = a.S.ccBalances[0];
+  apple.payMonths[MAY] = 2000;
+  //   May 8:  1500 + 2000 - (100 + 2000) - 200 = 1200
+  //   May 22: 1200 + 2000 - (1500 + 100) - 200 = 1400
+  assert.equal(JSON.stringify(a.checkEnds(may).checks.map(x => x.bal)), '[1200,1400]');
+  // no day goes below $0, yet May's checks only free up 1900 for Apple (2000 - 100):
+  // the other 100 comes out of the cushion. The low point ($1,200) is not offered.
+  let sp = a.cardSafePay(apple, may);
+  assert.equal(sp.state, 'over'); assert.equal(sp.left, -100); assert.equal(sp.safe, 1900);
+  // plan at the safe amount and the cushion is left as it was
+  apple.payMonths[MAY] = 1900;
+  sp = a.cardSafePay(apple, may);
+  assert.equal(sp.state, 'ok'); assert.equal(sp.left, 0); assert.equal(sp.safe, 1900);
+  // every card is offered the same leftover on top of its own plan
+  assert.equal(a.cardSafePay(a.S.ccBalances[1], may).safe, 100);
 });
 
 test('a past month holds nothing back from checks whose window is over', () => {
