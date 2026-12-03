@@ -14,7 +14,7 @@ const appJs = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 function loadApp() {
   let js = appJs;
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,guessDest,runAction,ACTIONS,window,
+  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,guessDest,runAction,ACTIONS,window,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},
     edit(sect,id){editing={sect,id};},showAll(){SECTKEYS.forEach(k=>{doneOpen[k]=true;addOpen[k]=true;});addOpen.disc=true;},get S(){return S}};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
@@ -98,6 +98,19 @@ test('a hostile backup cannot inject HTML into the Cards tab rows, including a m
   a.renderCardBalances();
   const out = a.drawn('ccBalRows');
   assert.ok(out.includes('ccbrow'), 'card row was drawn');
+  assert.ok(!out.includes('<xss-probe'), 'injected tag in output');
+  assert.ok(!out.includes('data-probe="'), 'broke out of a double-quoted attribute');
+  assert.ok(!out.includes("data-probe='"), 'broke out of a single-quoted attribute');
+});
+
+test('a hostile card name cannot inject HTML into Paycheck coverage', () => {
+  const a = loadApp();
+  const k = a.ymKey(a.curIdx());
+  a.use({ paycheck: 2000, payAnchor: '2026-09-04', payEvery: 14,
+    ccBalances: [{ id: 'c1', name: EVIL, apr: 20, payment: 100, dueDay: 10, balanceMonths: { [k]: 900 } }] });
+  a.renderCoverage();
+  const out = a.drawn('pcSub') + a.drawn('pcList');
+  assert.ok(out.includes('Available for'), 'the card line was drawn');
   assert.ok(!out.includes('<xss-probe'), 'injected tag in output');
   assert.ok(!out.includes('data-probe="'), 'broke out of a double-quoted attribute');
   assert.ok(!out.includes("data-probe='"), 'broke out of a single-quoted attribute');
