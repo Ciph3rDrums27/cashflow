@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,cardAvailable,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,cardAvailable,checkEnds,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -202,42 +202,66 @@ const availSetup = (a, groceries = {}) => a.use(base({
   ],
 }));
 
-test("what a month's paychecks leave to pay a card", () => {
+test("each check shows one number: what's left after every bill and spending", () => {
   const a = loadApp(); const may = a.mi(2043, 4);
   availSetup(a);
   const card = id => a.S.ccBalances.find(c => c.id === id);
-  const av = a.cardAvailable(card('A'), may);
-  assert.equal(JSON.stringify(av.checks.map(x => x.day)), '[8,22]');
-  // nothing spent yet, so the $400 budget is held back from both checks still to come
-  assert.equal(av.checks[0].amt, 2000 - 100 - 200);        // 1700
-  assert.equal(av.checks[1].amt, 2000 - 1500 - 100 - 200); // 200
-  assert.equal(av.total, 1900);
-  // the card's own planned payment doesn't change what's available for it
+  const ends = () => a.checkEnds(may).checks.map(x => x.bal);
+  // no checking balance entered, so it starts from $0 at the May 8 check and carries over
+  //   May 8:  2000 - phone 100 - Apple 1000 - half the $400 budget = 700
+  //   May 22: 700 + 2000 - rent 1500 - other card 100 - 200        = 900
+  assert.equal(JSON.stringify(ends()), '[700,900]');
+  // Apple can take its $1,000 plus the low point ($700): $1,700
+  let av = a.cardAvailable(card('A'), may);
+  assert.equal(av.spare, 700); assert.equal(av.total, 1700);
+  // planning more than fits shows as short, by the same amount the check comes up short
   card('A').payMonths[MAY] = 5000;
-  assert.equal(a.cardAvailable(card('A'), may).total, 1900);
-  // the other card's payment, and the spending budget, both come out of it
-  card('B').payMonths[MAY] = 150;
-  assert.equal(a.cardAvailable(card('A'), may).total, 1850);
+  av = a.cardAvailable(card('A'), may);
+  assert.equal(av.spare, -3300); assert.equal(av.total, 1700);
+  assert.equal(JSON.stringify(ends()), '[-3300,-3100]');
+  card('A').payMonths[MAY] = 1000;
+  // more spending lowers every check from the one it falls on
   a.S.recurring.find(i => i.id === 'gr').amount = 600;
-  assert.equal(a.cardAvailable(card('A'), may).total, 1650);
+  assert.equal(JSON.stringify(ends()), '[600,700]'); // 2000-1100-300; 600+2000-1600-300
+  assert.equal(a.cardAvailable(card('A'), may).total, 1600);
 });
 
 test('logged purchases count on the day they happened; only the unspent budget is held back', () => {
   const a = loadApp(); const may = a.mi(2043, 4);
   // $150 bought May 10 (May 8 check), $50 bought May 25 (May 22 check), $30 bought Jun 2
   // (still the May 22 check's window, but June's budget), $20 logged in May without detail
+  // (counts on May 1, before the first check: April's last check paid it)
   availSetup(a, {
     spent: { [MAY]: 220, '2043-06': 30 },
     logged: { [MAY]: [{ id: 'r1', date: '2043-05-10', name: 'Shop', amount: 150 }, { id: 'r2', date: '2043-05-25', name: 'Shop', amount: 50 }],
               '2043-06': [{ id: 'r3', date: '2043-06-02', name: 'Shop', amount: 30 }] },
   });
-  const av = a.cardAvailable(a.S.ccBalances[0], may);
-  // $20 undetailed counts on May 1, before the first check: it was paid from April's check.
-  // May's unspent budget: 400 - 220 = 180, held back as 90 + 90.
-  assert.equal(av.checks[0].amt, 2000 - 100 - 150 - 90);            // 1660
-  assert.equal(av.checks[1].amt, 2000 - 1500 - 100 - 50 - 30 - 90); // 230
-  // spend nothing more and the figure only changes by what you actually spend
-  assert.equal(av.total, 1890);
+  // May's unspent budget: 400 - 220 = 180, held back as 90 + 90
+  const ce = a.checkEnds(may);
+  assert.equal(JSON.stringify(ce.checks.map(x => x.spend)), '[240,170]'); // 150+90, 50+30+90
+  //   May 8:  2000 - 1100 - 240       = 660
+  //   May 22: 660 + 2000 - 1600 - 170 = 890
+  assert.equal(JSON.stringify(ce.checks.map(x => x.bal)), '[660,890]');
+  assert.equal(ce.fromChecking, false);
+});
+
+test('with a checking balance, money carried over counts and earlier months are not taken off twice', () => {
+  const a = loadApp(); const may = a.mi(2043, 4);
+  availSetup(a, {
+    spent: { [MAY]: 220, '2043-06': 30 },
+    logged: { [MAY]: [{ id: 'r1', date: '2043-05-10', name: 'Shop', amount: 150 }, { id: 'r2', date: '2043-05-25', name: 'Shop', amount: 50 }],
+              '2043-06': [{ id: 'r3', date: '2043-06-02', name: 'Shop', amount: 30 }] },
+  });
+  a.S.checking = { amount: 500, date: '2043-05-01' };
+  const ce = a.checkEnds(may);
+  assert.equal(ce.fromChecking, true);
+  // April is before the balance's month, so its budget is taken as already spent and in the
+  // $500 (not taken off again). The $20 dated May 1 is already in that balance too.
+  //   before May 8: 500
+  //   May 8:  500 + 2000 - 1100 - 240 = 1160  (same as without a balance, plus 500)
+  //   May 22: 1160 + 2000 - 1600 - 170 = 1390
+  assert.equal(JSON.stringify(ce.checks.map(x => x.carry)), '[500,1160]');
+  assert.equal(JSON.stringify(ce.checks.map(x => x.bal)), '[1160,1390]');
 });
 
 test('a past month holds nothing back from checks whose window is over', () => {
@@ -245,11 +269,10 @@ test('a past month holds nothing back from checks whose window is over', () => {
   const a = loadApp(); const past = a.curIdx() - 24;
   a.use(base({ recurring: [{ id: 'gas', name: 'Gas', amount: 300, day: null }],
     ccBalances: [{ id: 'A', name: 'Apple', apr: 0, payment: 0, dueDay: 20 }] }));
-  const av = a.cardAvailable(a.S.ccBalances[0], past);
-  const n = av.checks.length;
-  assert.ok(n >= 2);
+  const spend = a.checkEnds(past).checks.map(x => x.spend);
+  assert.ok(spend.length >= 2);
   // every window is over, so the unspent budget lands on the last check, not spread out
-  av.checks.forEach((x, j) => assert.equal(x.amt, j === n - 1 ? 2000 - 300 : 2000));
+  spend.forEach((x, j) => assert.equal(x, j === spend.length - 1 ? 300 : 0));
 });
 
 test('the card spare money goes to follows the payoff order', () => {

@@ -110,7 +110,7 @@ test('a hostile card name cannot inject HTML into Paycheck coverage', () => {
     ccBalances: [{ id: 'c1', name: EVIL, apr: 20, payment: 100, dueDay: 10, balanceMonths: { [k]: 900 } }] });
   a.renderCoverage();
   const out = a.drawn('pcSub') + a.drawn('pcList');
-  assert.ok(out.includes('Available for'), 'the card line was drawn');
+  assert.ok(out.includes('planned in'), 'the card line was drawn');
   assert.ok(!out.includes('<xss-probe'), 'injected tag in output');
   assert.ok(!out.includes('data-probe="'), 'broke out of a double-quoted attribute');
   assert.ok(!out.includes("data-probe='"), 'broke out of a single-quoted attribute');
