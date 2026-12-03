@@ -8,7 +8,7 @@ import vm from 'node:vm';
 function loadApp() {
   let js = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},
+  js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
     calItems,paycheckPeriods,evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
@@ -156,6 +156,34 @@ test('a card due day moved for one month moves only that month', () => {
   const normal = vi => { const [y, m] = a.ymKey(vi).split('-').map(Number); return Math.min(30, new Date(Date.UTC(y, m, 0)).getUTCDate()); };
   assert.equal(day(moved), 20);
   for (const vi of [cur, cur + 1, cur + 3, cur + 4]) assert.equal(day(vi), normal(vi), `month ${a.ymKey(vi)} keeps the normal due day`);
+});
+
+test('typing a due day while viewing a month changes only that month', () => {
+  // made-up cards; the user types one key at a time, as the input event fires
+  const a = loadApp(); const cur = a.curIdx(), jan = cur + 1;
+  a.use(base({ ccBalances: [
+    { id: 'c', name: 'Visa', apr: 0, payment: 100, dueDay: 30, balanceMonths: { [a.ymKey(cur)]: 5000 } },
+    { id: 'n', name: 'New', apr: 0, payment: 100, balanceMonths: { [a.ymKey(cur)]: 5000 } }] }));
+  const day = (vi, id) => a.calItems(vi).find(i => i.id === id).day;
+  const typeIn = (id, text) => { a.window.ccbDueInput(id, ''); for (let i = 1; i <= text.length; i++) a.window.ccbDueInput(id, text.slice(0, i)); };
+  a.view(jan);
+  typeIn('c', '20');
+  assert.equal(day(jan, 'c'), 20);
+  assert.equal(a.S.ccBalances[0].dueDay, 30, 'normal day unchanged');
+  for (const vi of [cur, cur + 2, cur + 3]) assert.ok(day(vi, 'c') >= 28, `${a.ymKey(vi)} keeps the normal day`);
+  // a card with no due day yet takes the first day typed for every month, all digits of it
+  typeIn('n', '12');
+  assert.equal(a.S.ccBalances[1].dueDay, 12);
+  assert.equal(JSON.stringify(a.S.ccBalances[1].dueMonths), '{}');
+  // typing the normal day again, or clearing the box, goes back to normal
+  typeIn('c', '30');
+  assert.equal(JSON.stringify(a.S.ccBalances[0].dueMonths), '{}');
+  typeIn('c', '20'); a.window.ccbDueInput('c', '');
+  assert.equal(day(jan, 'c'), 30);
+  // "use every month" makes the moved day the normal one
+  typeIn('c', '18'); a.window.ccbDueAll('c');
+  assert.equal(a.S.ccBalances[0].dueDay, 18);
+  assert.equal(day(cur + 3, 'c'), 18);
 });
 
 test('running balance: paychecks in, bills out', () => {
