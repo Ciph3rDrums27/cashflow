@@ -814,15 +814,27 @@ function checkEnds(vi){
   checks.forEach(c=>{bal+=paycheckFor(c.vi)-c.total-c.spend;c.bal=bal;});
   return {checks,fromChecking:false};
 }
-// How much a card can take in a month: its planned payment plus the lowest checking gets
-// after that month's checks (from checkEnds). A negative spare means the plan doesn't fit:
-// checking would be that much short at the low point (lowEnd is that window's last day).
-function cardAvailable(c,vi){
+// How much is safe to pay a card in a month: what that month's paychecks leave after every
+// bill, other cards' payments and spending, so the cushion already in checking is never
+// spent on the card. It is also capped so checking never goes below $0 on any day (the
+// lowest end-of-window balance from checkEnds).
+//   left: what the month adds to checking after everything, planned payments included
+//   state: 'short' - some day goes below $0; 'over' - the plan eats into the cushion;
+//          'ok' - the plan fits and what is left adds to the cushion
+function cardSafePay(c,vi){
   const ce=checkEnds(vi);
   if(!ce)return null;
   const low=ce.checks.reduce((m,x)=>x.bal<m.bal?x:m);
+  const left=ce.checks.reduce((t,x)=>t+paycheckFor(x.vi)-x.total-x.spend,0);
   const planned=cardCashPay(c,vi);
-  return {planned,spare:low.bal,total:planned+low.bal,lowEnd:low.end-1,fromChecking:ce.fromChecking};
+  return {planned,left,safe:Math.max(0,planned+Math.min(left,low.bal)),low:low.bal,lowEnd:low.end-1,
+    state:low.bal<-0.005?'short':left<-0.005?'over':'ok'};
+}
+// The one-line verdict on a card's plan, shared by the Cards tab and the Calendar.
+function safeNote(a){
+  if(a.state==='short')return `checking goes ${fmt0(-a.low)} short by ${fmtDay(a.lowEnd)}`;
+  if(a.state==='over')return `${fmt0(-a.left)} over · comes out of your cushion`;
+  return a.left>=0.5?`${fmt0(a.left)} adds to your cushion`:'uses all of it';
 }
 // Cards with a balance in a month, in payoff order: highest APR first (avalanche) or
 // smallest balance first (snowball). The first is the one spare money goes to.
@@ -935,11 +947,9 @@ function renderCoverage(){
   const rb=S.checking&&S.checking.amount!=null&&S.checking.date;
   sub.innerHTML=`Each paycheck covers the bills due until the next one, so the last check of the month picks up early next-month bills. The amount left counts every bill and spending${rb?' and carries over from check to check, starting from your checking balance.':', and carries over from check to check. Add your checking balance in Settings to start from it.'}`+(noDue?` <span class="warnt">${noDue} card payment${noDue===1?' has':'s have'} no due day yet, so ${noDue===1?"it isn't":"they aren't"} counted here.</span>`:'');
   // One number per check: checking at the end of its window after everything (checkEnds).
-  const ends=checkEnds(selIdx), target=rankCards(selIdx)[0], av=target?cardAvailable(target,selIdx):null;
+  const ends=checkEnds(selIdx), target=rankCards(selIdx)[0], av=target?cardSafePay(target,selIdx):null;
   if(av){
-    sub.innerHTML+=` <span class="${av.spare<0?'warnt':''}">${esc(target.name)}: ${fmt0(av.planned)} planned in ${m} — ${av.spare<0
-      ?`checking would be ${fmt0(-av.spare)} short by ${fmtDay(av.lowEnd)}. Lower it to ${fmt0(Math.max(0,av.total))} or less.`
-      :`fits${av.spare>=1?`, and up to ${fmt0(av.spare)} more would too`:''}.`}</span>`;
+    sub.innerHTML+=` <span class="${av.state==='ok'?'':'warnt'}">${esc(target.name)}: safe to pay ${fmt0(av.safe)} in ${m} · ${fmt0(av.planned)} planned · ${safeNote(av)}.</span>`;
   }
   const html=periods.map((p,pi)=>{
     const sd=idxToYM(p.vi),lastDay=p.end-1,amt=paycheckFor(p.vi),x=ends.checks[pi];
@@ -1333,7 +1343,7 @@ function renderCardBalances(){
   const rows=S.ccBalances.map(c=>{
     const hasOv=c.payMonths&&c.payMonths[key]!=null;
     const dueOv=c.dueMonths&&Object.prototype.hasOwnProperty.call(c.dueMonths,key);
-    const availTitle=`The most you could pay this card in ${esc(mLabel)}: the payment you've planned plus the lowest your checking gets after ${esc(mLabel)}'s paychecks, every bill (rent and other cards included) and spending. Same figures as Paycheck coverage on the Calendar.`;
+    const availTitle=`What's safe to pay this card in ${esc(mLabel)}: what ${esc(mLabel)}'s paychecks leave after every bill (rent and other cards included) and spending. It never counts the cushion already in checking, and never lets a day go below $0. Same figures as Paycheck coverage on the Calendar.`;
     const dueTitle=c.dueDay==null
       ?'Day of the month this card\'s payment comes out. The first day you set is used for every month.'
       :`Day this card's payment comes out in ${esc(mLabel)}. Changing it moves ${esc(mLabel)} only; other months keep the ${ord(c.dueDay)}.`;
@@ -1348,7 +1358,7 @@ function renderCardBalances(){
     <div><span class="lab" style="cursor:help" title="${dueTitle}">Due day <span class="btag" id="ccbduetag_${c.id}" style="display:${dueOv?'inline':'none'}">${esc(mLabel)} only</span></span><input class="mono" type="number" inputmode="numeric" min="1" max="31" value="${esc(cardDueDay(c,selIdx)||'')}" placeholder="—" title="${dueTitle}" data-input="ccbDueInput('${c.id}',this.value)"><button class="lnk" id="ccbdueall_${c.id}" style="display:${dueOv?'inline':'none'};font-size:11px;margin-top:3px" title="Make this day the normal due day for every month" data-click="ccbDueAll('${c.id}')">use every month</button></div>
     <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off.">Payment $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(c.payment||'')}" placeholder="0" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off." data-input="ccbInput('${c.id}','payment',this.value)"></div>
     <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate.">${esc(mLabel)} $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(hasOv?c.payMonths[key]:'')}" placeholder="${c.payment||0}" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate." data-input="ccbMonthInput('${c.id}',this.value)"></div>
-    <div><span class="lab" style="color:var(--income);cursor:help" title="${availTitle}">${esc(mLabel)} available</span><span class="intv" id="ccbavail_${c.id}" title="${availTitle}" style="color:var(--income)">$0.00</span><span class="availx" id="ccbavailx_${c.id}"></span></div>
+    <div><span class="lab" style="color:var(--income);cursor:help" title="${availTitle}">${esc(mLabel)} safe to pay</span><span class="intv" id="ccbavail_${c.id}" title="${availTitle}" style="color:var(--income)">$0.00</span><span class="availx" id="ccbavailx_${c.id}"></span></div>
     <div><span class="lab" style="color:var(--income);cursor:help" title="What's left on this card once ${esc(mLabel)}'s payment goes through. This is the figure next month builds on.">After pay</span><span class="intv" id="ccbafter_${c.id}" style="color:var(--income)">$0.00</span></div>
     <div><span class="lab">Interest/mo</span><span class="intv" id="ccbint_${c.id}">$0.00</span></div>
     <div style="text-align:right"><button class="icon-btn" title="remove" data-click="ccbDel('${c.id}')">🗑</button></div>
@@ -1400,10 +1410,10 @@ function ccbRecalc(){
     if(tag){const act=balanceIsActual(c,selIdx);tag.textContent=act?'actual':'proj';tag.classList.toggle('act',act);}
     const av=document.getElementById('ccbavail_'+c.id), avx=document.getElementById('ccbavailx_'+c.id);
     if(av){
-      const a=cardAvailable(c,selIdx);
-      av.textContent=a?(a.total<0?'−'+fmt(-a.total):fmt(a.total)):'—';
-      av.style.color=a&&a.spare<0?'var(--card)':'var(--income)';
-      if(avx)avx.textContent=!a?'':a.spare<0?`${fmt0(-a.spare)} short by ${fmtDay(a.lowEnd)}`:`fits · ${fmt0(a.spare)} to spare`;
+      const a=cardSafePay(c,selIdx);
+      av.textContent=a?fmt(a.safe):'—';
+      av.style.color=a&&a.state!=='ok'?'var(--card)':'var(--income)';
+      if(avx){avx.textContent=a?`${fmt0(a.planned)} planned\n${safeNote(a)}`:'';avx.style.color=a&&a.state!=='ok'?'var(--card)':'';}
     }
     totB+=bal; totI+=i; totP+=cardCashPay(c,selIdx);
   });
