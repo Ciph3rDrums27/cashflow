@@ -1245,9 +1245,13 @@ window.discDel=id=>{
 // on" picker.
 function renderCardBalances(){
   const key=ymKey(selIdx), mLabel=MON[idxToYM(selIdx).m];
+  ccbDueNew=new Set();
   const rows=S.ccBalances.map(c=>{
     const hasOv=c.payMonths&&c.payMonths[key]!=null;
     const dueOv=c.dueMonths&&Object.prototype.hasOwnProperty.call(c.dueMonths,key);
+    const dueTitle=c.dueDay==null
+      ?'Day of the month this card\'s payment comes out. The first day you set is used for every month.'
+      :`Day this card's payment comes out in ${esc(mLabel)}. Changing it moves ${esc(mLabel)} only; other months keep the ${ord(c.dueDay)}.`;
     const bd=balanceBreakdown(c,selIdx), bal=bd.bal, isAct=balanceIsActual(c,selIdx);
     const balTitle=isAct
       ?`Your actual ${esc(mLabel)} balance. Later months project forward from here.`
@@ -1256,8 +1260,7 @@ function renderCardBalances(){
     <div><span class="lab">Card</span><input value="${esc(c.name)}" data-input="ccbInput('${c.id}','name',this.value)"></div>
     <div><span class="lab" style="cursor:help" title="${balTitle}">Balance $ <span class="btag${isAct?' act':''}" id="ccbtag_${c.id}">${isAct?'actual':'proj'}</span></span><input class="mono" type="number" inputmode="decimal" value="${bal?Math.round(bal*100)/100:''}" placeholder="0" title="${balTitle}" data-input="ccbBalInput('${c.id}',this.value)"></div>
     <div><span class="lab">APR %</span><input class="mono" type="number" inputmode="decimal" value="${esc(c.apr||'')}" placeholder="0" data-input="ccbInput('${c.id}','apr',this.value)"></div>
-    <div><span class="lab" style="cursor:help" title="Your normal due day: the day of the month this card's payment is due. Places the payment on the Calendar and in paycheck coverage.">Due day</span><input class="mono" type="number" inputmode="numeric" min="1" max="31" value="${esc(c.dueDay||'')}" placeholder="—" title="Your normal due day, used every month unless you move it for one month" data-input="ccbInput('${c.id}','dueDay',this.value)"></div>
-    <div><span class="lab" style="cursor:help" title="Optional: move the due day for ${esc(mLabel)} only. Leave blank to use your normal due day.">${esc(mLabel)} due</span><input class="mono" type="number" inputmode="numeric" min="1" max="31" value="${esc(dueOv?c.dueMonths[key]:'')}" placeholder="${esc(c.dueDay||'—')}" title="Optional: move the due day for ${esc(mLabel)} only. Leave blank to use your normal due day." data-input="ccbDueMonthInput('${c.id}',this.value)"></div>
+    <div><span class="lab" style="cursor:help" title="${dueTitle}">Due day <span class="btag" id="ccbduetag_${c.id}" style="display:${dueOv?'inline':'none'}">${esc(mLabel)} only</span></span><input class="mono" type="number" inputmode="numeric" min="1" max="31" value="${esc(cardDueDay(c,selIdx)||'')}" placeholder="—" title="${dueTitle}" data-input="ccbDueInput('${c.id}',this.value)"><button class="lnk" id="ccbdueall_${c.id}" style="display:${dueOv?'inline':'none'};font-size:11px;margin-top:3px" title="Make this day the normal due day for every month" data-click="ccbDueAll('${c.id}')">use every month</button></div>
     <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off.">Payment $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(c.payment||'')}" placeholder="0" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off." data-input="ccbInput('${c.id}','payment',this.value)"></div>
     <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate.">${esc(mLabel)} $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(hasOv?c.payMonths[key]:'')}" placeholder="${c.payment||0}" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate." data-input="ccbMonthInput('${c.id}',this.value)"></div>
     <div><span class="lab" style="color:var(--income);cursor:help" title="What's left on this card once ${esc(mLabel)}'s payment goes through. This is the figure next month builds on.">After pay</span><span class="intv" id="ccbafter_${c.id}" style="color:var(--income)">$0.00</span></div>
@@ -1391,13 +1394,12 @@ window.setChargeCard=(id)=>{
 };
 // A timer, so typing in a card box saves once you pause and not on every key.
 let ccbT;
-// A card's name, APR, normal payment or due day was edited.
+// A card's name, APR or normal payment was edited.
 window.ccbInput=(id,field,val)=>{
   const c=S.ccBalances.find(x=>x.id===id);if(!c)return;
-  if(field==='dueDay'){const d=Math.floor(Number(val));c.dueDay=(d>=1&&d<=31)?d:null;}
-  else c[field]=field==='name'?val:(Number(val)||0);
+  c[field]=field==='name'?val:(Number(val)||0);
   ccbRecalc();
-  if(field!=='name'&&field!=='dueDay'){renderCards();renderProjection();}
+  if(field!=='name'){renderCards();renderProjection();}
   clearTimeout(ccbT);ccbT=setTimeout(save,400);
 };
 // A card's balance was typed for the month being viewed. Clearing the box removes that
@@ -1422,15 +1424,35 @@ window.ccbMonthInput=(id,val)=>{
   ccbRecalc();renderCards();renderProjection();
   clearTimeout(ccbT);ccbT=setTimeout(save,400);
 };
-// A due day was typed for just the month being viewed. Clearing the box goes back to the
-// normal due day.
-window.ccbDueMonthInput=(id,val)=>{
+// Cards whose first due day is being typed right now, so "2" then "20" sets the normal day
+// to 20 rather than the normal day to 2 and this month to 20. Cleared when the rows redraw.
+let ccbDueNew=new Set();
+// A due day was typed while viewing a month. It changes that month only; the card's normal
+// day stays put. Clearing the box, or typing the normal day, goes back to normal. A card
+// with no due day yet takes the day for every month.
+window.ccbDueInput=(id,val)=>{
   const c=S.ccBalances.find(x=>x.id===id);if(!c)return;
-  const key=ymKey(selIdx),d=Math.floor(Number(val));
+  const key=ymKey(selIdx),d=Math.floor(Number(val)),ok=String(val).trim()!==''&&d>=1&&d<=31;
   if(!c.dueMonths)c.dueMonths={};
-  if(String(val).trim()===''||!(d>=1&&d<=31))delete c.dueMonths[key];else c.dueMonths[key]=d;
-  renderHeader();
+  if(c.dueDay==null||ccbDueNew.has(id)){ccbDueNew.add(id);c.dueDay=ok?d:null;delete c.dueMonths[key];}
+  else if(ok&&d!==c.dueDay)c.dueMonths[key]=d;
+  else delete c.dueMonths[key];
+  ccbDuePatch(c);renderHeader();
   clearTimeout(ccbT);ccbT=setTimeout(save,400);
+};
+// Shows or hides the "<Month> only" tag and the "use every month" link without redrawing the
+// row, so typing isn't interrupted.
+function ccbDuePatch(c){
+  const ov=!!(c.dueMonths&&Object.prototype.hasOwnProperty.call(c.dueMonths,ymKey(selIdx)));
+  ['ccbduetag_','ccbdueall_'].forEach(p=>{const e=document.getElementById(p+c.id);if(e)e.style.display=ov?'inline':'none';});
+}
+// Makes the day set for the viewed month the card's normal due day for every month.
+window.ccbDueAll=(id)=>{
+  const c=S.ccBalances.find(x=>x.id===id);if(!c)return;
+  const key=ymKey(selIdx);
+  if(!c.dueMonths||!Object.prototype.hasOwnProperty.call(c.dueMonths,key))return;
+  c.dueDay=Number(c.dueMonths[key]);delete c.dueMonths[key];
+  save();renderCardBalances();renderHeader();
 };
 // Adds a new card.
 window.ccbAdd=()=>{
@@ -2024,7 +2046,7 @@ document.getElementById('stmtFile').onchange=e=>{
 // and the listeners below carry it out. Only the functions named in ACTIONS can be called,
 // and only with plain values: quoted text, numbers, true/false, this.value, this.checked or
 // event. Anything else is ignored, so text that slips into the page cannot run as code.
-const ACTIONS=['addItem','adjModeChanged','cancelEdit','ccbAdd','ccbBalInput','ccbDel','ccbDueMonthInput','ccbInput','ccbMonthInput','closeModal','commitEdit','confirmImport','del','delBill','discAdd','discClearEarlier','discDel','discSave','doExport','hideBanner','impClose','impCommit','impDest','impSet','impToggle','logWhat','openLog','projHover','projHoverOut','projMove','restorePrev','saveLog','selectMonth','setChargeCard','setChecking','setEditType','setPayoffStrategy','setView','startEdit','toggleAdd','toggleDone','toggleOn'];
+const ACTIONS=['addItem','adjModeChanged','cancelEdit','ccbAdd','ccbBalInput','ccbDel','ccbDueAll','ccbDueInput','ccbInput','ccbMonthInput','closeModal','commitEdit','confirmImport','del','delBill','discAdd','discClearEarlier','discDel','discSave','doExport','hideBanner','impClose','impCommit','impDest','impSet','impToggle','logWhat','openLog','projHover','projHoverOut','projMove','restorePrev','saveLog','selectMonth','setChargeCard','setChecking','setEditType','setPayoffStrategy','setView','startEdit','toggleAdd','toggleDone','toggleOn'];
 // The Bills edit form: the "moved to day" box is only usable when "Moved to day" is chosen.
 function adjModeChanged(v){document.getElementById('ed_adjday').disabled=v!=='move';}
 window.adjModeChanged=adjModeChanged;
