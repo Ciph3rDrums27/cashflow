@@ -754,20 +754,47 @@ function paycheckPeriods(vi){
   });
 }
 // What a month's paychecks leave to pay one card. Each check keeps what's left after every
-// dated bill in its window (rent paid ahead and other cards' payments included) and an
-// even share of the month's spending with no date (groceries, discretionary). This card's
-// own payment is added back, since that is what the money is for. Money already sitting in
-// checking isn't counted. Returns the total and each check's part.
+// dated bill in its window (rent paid ahead and other cards' payments included) and the
+// spending that falls to it. Spending is counted as it really happens: purchases logged
+// against a budget with no due day (Discretionary, groceries) count on their date, against
+// the check whose window holds it; spending logged earlier without detail counts on the 1st.
+// The part of the month's budget not spent yet is held back, evenly, from the checks whose
+// window hasn't ended (the last check if none). This card's own payment is added back, since
+// that is what the money is for. Money already in checking isn't counted.
+// Returns the total and each check's part.
 function cardAvailable(c,vi){
   const periods=paycheckPeriods(vi);
   if(!periods.length)return {total:0,checks:[]};
-  const undated=calItems(vi).filter(i=>i.day==null&&!(i.sect==='cardpay'&&i.id===c.id)).reduce((t,i)=>t+i.amount,0);
-  const share=undated/periods.length;
-  const checks=periods.map(p=>{
-    const own=p.items.filter(i=>i.sect==='cardpay'&&i.id===c.id).reduce((t,i)=>t+i.amount,0);
-    return {day:p.day,amt:p.left+own-share};
+  const spend=periods.map(()=>0);
+  const into=(n,amt)=>{const j=periods.findIndex(p=>n>=p.start&&n<p.end);if(j>=0)spend[j]+=amt;};
+  let rest=0;
+  // the last check's window runs into next month, so next month's early purchases count too
+  [vi,vi+1].forEach(v=>calItems(v).forEach(i=>{
+    if(i.day!=null||(i.sect==='cardpay'&&i.id===c.id))return;
+    const it=i.sect==='recurring'?(S.recurring||[]).find(x=>x.id===i.id):null;
+    let spent=0;
+    if(it&&it.variable){
+      const k=ymKey(billVi(it,v));
+      discRows(it,k).forEach(r=>{const a=Number(r.amount)||0;spent+=a;into(isoDayNum(r.date),a);});
+      const e=discEarlier(it,k);spent+=e;into(isoDayNum(k+'-01'),e);
+    }
+    if(v===vi)rest+=Math.max(0,i.amount-spent);
+  }));
+  const t=todayNum(),open=periods.map((p,j)=>j).filter(j=>periods[j].end>t),take=open.length?open:[periods.length-1];
+  take.forEach(j=>{spend[j]+=rest/take.length;});
+  const checks=periods.map((p,j)=>{
+    const own=p.items.filter(i=>i.sect==='cardpay'&&i.id===c.id).reduce((s,i)=>s+i.amount,0);
+    return {day:p.day,amt:p.left+own-spend[j]};
   });
-  return {total:checks.reduce((t,x)=>t+x.amt,0),checks};
+  return {total:checks.reduce((s,x)=>s+x.amt,0),checks};
+}
+// Cards with a balance in a month, in payoff order: highest APR first (avalanche) or
+// smallest balance first (snowball). The first is the one spare money goes to.
+function rankCards(vi){
+  const bal=c=>balanceFor(c,vi);
+  return (S.ccBalances||[]).filter(c=>bal(c)>0).sort((a,b)=>payoffStrategy==='snowball'
+    ?bal(a)-bal(b)
+    :(Number(b.apr)||0)-(Number(a.apr)||0));
 }
 // ---------- Running checking balance ----------
 // Starts from the balance you entered and walks forward a day at a time: paychecks in,
@@ -872,8 +899,15 @@ function renderCoverage(){
   const last=periods[periods.length-1];
   const rb=runningBalance(last.end);
   sub.innerHTML=`Each paycheck covers the bills due until the next one, so the last check of the month picks up early next-month bills.${rb?' Checking balances carry over from earlier checks.':' Add your checking balance in Settings to see what carries over between checks.'}`+(noDue?` <span class="warnt">${noDue} card payment${noDue===1?' has':'s have'} no due day yet, so ${noDue===1?"it isn't":"they aren't"} counted here.</span>`:'');
-  const html=periods.map(p=>{
+  // What each check leaves for the card spare money goes to (same figures as the Cards tab).
+  const target=rankCards(selIdx)[0], av=target?cardAvailable(target,selIdx):null;
+  if(target){
+    const plan=cardCashPay(target,selIdx), over=plan>av.total+0.005;
+    sub.innerHTML+=` <span class="${over||av.total<0?'warnt':''}">${esc(target.name)}: ${av.total<0?'short '+fmt0(-av.total):fmt0(av.total)} available in ${m}, ${fmt0(plan)} planned${over?' — more than is available':''}.</span>`;
+  }
+  const html=periods.map((p,pi)=>{
     const sd=idxToYM(p.vi),lastDay=p.end-1,amt=paycheckFor(p.vi);
+    const free=av&&av.checks[pi]?av.checks[pi].amt:null;
     const rows=p.items.length?p.items.map(i=>{
       const iy=idxToYM(i.vi);
       return billRow(i,MON[iy.m]+' '+i.day);
@@ -884,6 +918,7 @@ function renderCoverage(){
       ${rows}
       <div class="pcft"><span>${p.items.length} bill${p.items.length===1?'':'s'} · ${fmt(p.total)}</span><span class="${p.left<0?'neg':''}">${p.left<0?'this check is short '+fmt0(-p.left):'left from this check '+fmt0(p.left)}</span></div>
       ${carry!=null&&endBal!=null?`<div class="pcbal"><span>Checking ${fmt0(carry)} before payday</span><span class="${endBal<0?'neg':''}">${fmt0(endBal)} by ${fmtDay(lastDay)}</span></div>`:''}
+      ${free!=null?`<div class="pcbal" title="What this check leaves for ${esc(target.name)} after the bills above and spending. Purchases you log count on the day they happened; the part of the budget you haven't spent yet is held back from the checks still to come. Its own payment is added back."><span>Available for ${esc(target.name)} after spending</span><span class="${free<0?'neg':''}">${free<0?'short '+fmt0(-free):fmt0(free)+' from this check'}</span></div>`:''}
     </div>`;
   }).join('');
   document.getElementById('pcList').innerHTML=html;
@@ -1265,7 +1300,7 @@ function renderCardBalances(){
   const rows=S.ccBalances.map(c=>{
     const hasOv=c.payMonths&&c.payMonths[key]!=null;
     const dueOv=c.dueMonths&&Object.prototype.hasOwnProperty.call(c.dueMonths,key);
-    const availTitle=`What your ${esc(mLabel)} paychecks leave for this card after every bill in their window (rent and other card payments included) and an even share of the month's spending with no due day. Shown by paycheck below. Money already in checking isn't counted.`;
+    const availTitle=`What your ${esc(mLabel)} paychecks leave for this card after every bill in their window (rent and other card payments included) and spending. Purchases you log count on the day they happened; the part of the budget you haven't spent yet is held back from the checks still to come. Shown by paycheck below. Money already in checking isn't counted.`;
     const dueTitle=c.dueDay==null
       ?'Day of the month this card\'s payment comes out. The first day you set is used for every month.'
       :`Day this card's payment comes out in ${esc(mLabel)}. Changing it moves ${esc(mLabel)} only; other months keep the ${ord(c.dueDay)}.`;
@@ -1347,9 +1382,7 @@ function ccbRecalc(){
   let html;
   if(!active.length){html='Enter a balance, APR, and a monthly payment per card to see payoff times and which card to attack first.';}
   else{
-    const ranked=[...active].sort((a,b)=>payoffStrategy==='snowball'
-      ?bals[a.id]-bals[b.id]
-      :(Number(b.apr)||0)-(Number(a.apr)||0));
+    const ranked=rankCards(selIdx);
     const target=ranked[0];
     const lines=ranked.map(c=>{
       const chg=cardChargesFor(c,Math.max(selIdx,curIdx())+1); // ongoing monthly spend
