@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,cardSafePay,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -215,6 +215,8 @@ test("each check shows one number: what's left after every bill and spending", (
   // ($700 by May 21) caps it: safe to pay Apple = its $1,000 + 700
   let sp = a.cardSafePay(card('A'), may);
   assert.equal(sp.left, 900); assert.equal(sp.safe, 1700); assert.equal(sp.state, 'ok');
+  // the room offered is the smaller of the two: $700, not the $900 the month frees up
+  assert.equal(a.safeNote(sp), 'you can add up to $700 more');
   // planning more than fits: a day goes short, and safe to pay doesn't move
   card('A').payMonths[MAY] = 5000;
   sp = a.cardSafePay(card('A'), may);
@@ -279,10 +281,12 @@ test('safe to pay never spends the cushion already in checking', () => {
   // the other 100 comes out of the cushion. The low point ($1,200) is not offered.
   let sp = a.cardSafePay(apple, may);
   assert.equal(sp.state, 'over'); assert.equal(sp.left, -100); assert.equal(sp.safe, 1900);
+  assert.equal(a.safeNote(sp), '$100 too much · lower it to $1,900');
   // plan at the safe amount and the cushion is left as it was
   apple.payMonths[MAY] = 1900;
   sp = a.cardSafePay(apple, may);
   assert.equal(sp.state, 'ok'); assert.equal(sp.left, 0); assert.equal(sp.safe, 1900);
+  assert.equal(a.safeNote(sp), "that's the most you can pay");
   // every card is offered the same leftover on top of its own plan
   assert.equal(a.cardSafePay(a.S.ccBalances[1], may).safe, 100);
 });
@@ -306,6 +310,7 @@ test('"pay on payday" puts the payment on the last payday before the due day, if
   // the May 8 check ends at $1,700, but $1,600 of it is needed on May 22: only $100 is free
   const kp = a.keepFor(a.checkEnds(may));
   assert.equal(kp[0].keep, 1600); assert.equal(kp[0].free, 100);
+  assert.equal(kp[0].at, 1); // it's the May 22 paycheck that can't cover its own bills
   assert.equal(kp[1].keep, 0);
   // a smaller payment also waits for the later payday, not the first one it would fit on
   apple.payMonths[MAY] = 1000;

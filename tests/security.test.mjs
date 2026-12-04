@@ -16,7 +16,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,guessDest,runAction,ACTIONS,window,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},
-    edit(sect,id){editing={sect,id};},showAll(){SECTKEYS.forEach(k=>{doneOpen[k]=true;addOpen[k]=true;});addOpen.disc=true;},get S(){return S}};`;
+    edit(sect,id){editing={sect,id};},next(){selIdx=curIdx()+1;},showAll(){SECTKEYS.forEach(k=>{doneOpen[k]=true;addOpen[k]=true;});addOpen.disc=true;},get S(){return S}};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const els = {}; // one stand-in element per id, so a test can read what was drawn into it
   const ctx = {
@@ -110,7 +110,22 @@ test('a hostile card name cannot inject HTML into Paycheck coverage', () => {
     ccBalances: [{ id: 'c1', name: EVIL, apr: 20, payment: 100, dueDay: 10, balanceMonths: { [k]: 900 } }] });
   a.renderCoverage();
   const out = a.drawn('pcSub') + a.drawn('pcList');
-  assert.ok(out.includes('safe to pay'), 'the card line was drawn');
+  assert.ok(out.includes('planned for'), 'the card line was drawn');
+  assert.ok(!out.includes('<xss-probe'), 'injected tag in output');
+  assert.ok(!out.includes('data-probe="'), 'broke out of a double-quoted attribute');
+  assert.ok(!out.includes("data-probe='"), 'broke out of a single-quoted attribute');
+});
+
+test('the "save for the next paycheck" line is plain text with a hostile card name', () => {
+  // made-up: a big payment on the second payday makes the first check save for it
+  const a = loadApp();
+  const k = a.ymKey(a.curIdx() + 1);
+  a.use({ paycheck: 2000, payAnchor: '2026-09-04', payEvery: 14,
+    ccBalances: [{ id: 'c1', name: EVIL, apr: 20, payment: 0, dueDay: 28, payMonths: { [k]: 3000 }, balanceMonths: { [k]: 9000 } }] });
+  a.next();
+  a.renderCoverage();
+  const out = a.drawn('pcSub') + a.drawn('pcList');
+  assert.ok(out.includes('Leave $'), 'the save line was drawn');
   assert.ok(!out.includes('<xss-probe'), 'injected tag in output');
   assert.ok(!out.includes('data-probe="'), 'broke out of a double-quoted attribute');
   assert.ok(!out.includes("data-probe='"), 'broke out of a single-quoted attribute');

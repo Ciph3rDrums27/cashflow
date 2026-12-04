@@ -845,12 +845,24 @@ function checkEnds(vi){
 // For each check, how much of what's left must stay put for what later checks in the month
 // still have to pay (a card payment on a later payday, rent paid ahead), and how much is
 // really free: the lowest end-of-window balance from that check on. by is the day of that
-// low point. keep is 0 when nothing later needs it.
+// low point and at the index of the check it falls in. keep is 0 when nothing later needs it.
 function keepFor(ends){
   return ends.checks.map((x,j)=>{
-    const low=ends.checks.slice(j).reduce((m,k)=>k.bal<m.bal?k:m);
-    return {keep:Math.max(0,x.bal-low.bal),free:Math.max(0,low.bal),by:low.end-1};
+    let at=j;
+    ends.checks.forEach((k,i)=>{if(i>j&&k.bal<ends.checks[at].bal)at=i;});
+    const low=ends.checks[at];
+    return {keep:Math.max(0,x.bal-low.bal),free:Math.max(0,low.bal),by:low.end-1,at};
   });
+}
+// The line under a paycheck that says how much of it to save for a later paycheck that can't
+// cover its own bills, in plain words. When it's the very next paycheck, the hover text
+// shows the sums: what that paycheck brings against what's due before the one after it.
+function saveLine(ends,kp,j){
+  const n=ends.checks[kp.at],when=`${MON[idxToYM(n.vi).m]} ${n.day}`,owed=n.total+n.spend;
+  const tip=kp.at===j+1
+    ?`Your ${when} paycheck brings ${fmt0(paycheckFor(n.vi))}, but ${fmt0(owed)} is due from ${when} to ${fmtDay(n.end-1)} (bills plus spending). Leave ${fmt0(kp.keep)} of this paycheck in checking to cover the gap.`
+    :`The paychecks after this one won't cover everything due through ${fmtDay(kp.by)} on their own. Leave ${fmt0(kp.keep)} of this paycheck in checking to cover the gap.`;
+  return `<div class="pcbal" title="${tip}"><span>Leave ${fmt0(kp.keep)} of this in checking: the ${when} paycheck needs it</span></div>`;
 }
 // How much is safe to pay a card in a month: what that month's paychecks leave after every
 // bill, other cards' payments and spending, so the cushion already in checking is never
@@ -870,9 +882,11 @@ function cardSafePay(c,vi){
 }
 // The one-line verdict on a card's plan, shared by the Cards tab and the Calendar.
 function safeNote(a){
-  if(a.state==='short')return `checking goes ${fmt0(-a.low)} short by ${fmtDay(a.lowEnd)}`;
-  if(a.state==='over')return `${fmt0(-a.left)} over · comes out of your cushion`;
-  return a.left>=0.5?`${fmt0(a.left)} adds to your cushion`:'uses all of it';
+  if(a.state==='short')return `too much: checking runs out by ${fmtDay(a.lowEnd)} · lower it to ${fmt0(a.safe)}`;
+  if(a.state==='over')return `${fmt0(-a.left)} too much · lower it to ${fmt0(a.safe)}`;
+  // the room left: what the month frees up, but never more than keeps every day at $0 or more
+  const more=a.safe-a.planned;
+  return more>=0.5?`you can add up to ${fmt0(more)} more`:"that's the most you can pay";
 }
 // Cards with a balance in a month, in payoff order: highest APR first (avalanche) or
 // smallest balance first (snowball). The first is the one spare money goes to.
@@ -987,7 +1001,7 @@ function renderCoverage(){
   // One number per check: checking at the end of its window after everything (checkEnds).
   const ends=checkEnds(selIdx), target=rankCards(selIdx)[0], av=target?cardSafePay(target,selIdx):null;
   if(av){
-    sub.innerHTML+=` <span class="${av.state==='ok'?'':'warnt'}">${esc(target.name)}: safe to pay ${fmt0(av.safe)} in ${m} · ${fmt0(av.planned)} planned · ${safeNote(av)}.</span>`;
+    sub.innerHTML+=` <span class="${av.state==='ok'?'':'warnt'}">${esc(target.name)}: ${fmt0(av.planned)} planned for ${m} · ${safeNote(av)}.</span>`;
   }
   const keeps=keepFor(ends);
   const html=periods.map((p,pi)=>{
@@ -1001,7 +1015,7 @@ function renderCoverage(){
       ${rows}
       <div class="pcft"><span>${p.items.length} bill${p.items.length===1?'':'s'} · ${fmt(p.total)}${x.spend>=0.5?` · ${fmt0(x.spend)} spending`:''}</span><span class="${x.bal<0?'neg':''}" title="${ends.fromChecking?'Your checking balance':'What this month\'s checks leave'} by ${fmtDay(lastDay)}, after every bill and spending.">${x.bal<0?'short '+fmt0(-x.bal):fmt0(x.bal)+' left'} by ${fmtDay(lastDay)}</span></div>
       ${ends.fromChecking?`<div class="pcbal"><span>Checking ${fmt0(x.carry)} before payday</span></div>`:''}
-      ${kp.keep>=0.5&&x.bal>=0?`<div class="pcbal" title="Later checks this month can't cover what's due without this money, so it isn't free to spend."><span>Keep ${fmt0(kp.keep)} for what's due by ${fmtDay(kp.by)}</span><span>${fmt0(kp.free)} free</span></div>`:''}
+      ${kp.keep>=0.5&&x.bal>=0?saveLine(ends,kp,pi):''}
     </div>`;
   }).join('');
   document.getElementById('pcList').innerHTML=html;
