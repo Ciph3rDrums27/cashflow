@@ -328,6 +328,8 @@ function normalize(s){
     {const src=c.dueMonths&&typeof c.dueMonths==='object'?c.dueMonths:{},dm={};
      Object.keys(src).forEach(k=>{const d=Number(src[k]);if(/^\d{4}-\d{2}$/.test(k)&&Number.isInteger(d)&&d>=1&&d<=31)dm[k]=d;});
      c.dueMonths=dm;}
+    // Let the Calendar pick the payday the payment fits on (see autoPayDay). true or nothing.
+    c.autoPay=c.autoPay===true;
     if(!c.payMonths||typeof c.payMonths!=='object')c.payMonths={};
     // Balances are now anchored to the month they were read in. An older save held a
     // single flat balance, which implicitly meant "as of today" - anchor it there.
@@ -701,6 +703,29 @@ function cardDueDay(c,vi){
   if(c.dueMonths&&Object.prototype.hasOwnProperty.call(c.dueMonths,k))return Number(c.dueMonths[k]);
   return c.dueDay==null?null:Number(c.dueDay);
 }
+// While autoPayDay works out a date it reads the month without that card's payment
+// (autoSkip) and with every other card on its due day (autoBusy), so it never calls itself.
+let autoBusy=false,autoSkip=null;
+// The day a card set to "pay on payday" is paid in a month: the last payday on or before
+// the due day (from today on), so the payment is as late as a paycheck allows and goes to
+// the card the day that money arrives instead of sitting in checking. Only if paying the
+// whole planned amount there keeps checking at $0 or more at the end of every pay window
+// left in the month (bills, other payments and spending included; see checkEnds). Paying
+// later never lowers any day's balance, so if no earlier payday fits either, the payment
+// stays on the due day, where the usual "short" warning shows. A day typed for this month
+// on the Cards tab always wins.
+function autoPayDay(c,vi,amt,due){
+  if(due==null||(c.dueMonths&&Object.prototype.hasOwnProperty.call(c.dueMonths,ymKey(vi))))return due;
+  let ends;
+  autoBusy=true;autoSkip=c.id;
+  try{ends=checkEnds(vi);}finally{autoBusy=false;autoSkip=null;}
+  if(!ends)return due;
+  const {y,m}=idxToYM(vi),dueN=dayNum(y,m,due),t=todayNum();
+  let j=-1;
+  ends.checks.forEach((x,k)=>{if(x.start<=dueN&&x.start>=t)j=k;});
+  if(j<0)return due;
+  return ends.checks.slice(j).every(k=>k.bal-amt>=0)?ends.checks[j].day:due;
+}
 // Everything that takes cash out of checking in a month, as one flat list of name, amount
 // and day. Card charges are left out; each card's payment appears on its due day instead.
 // A bill marked "paid from the previous month's last paycheck" (rent) is listed on that
@@ -732,7 +757,10 @@ function calItems(vi){
   });});
   (S.ccBalances||[]).forEach(c=>{
     const amt=cardCashPay(c,vi);
-    if(amt>0)out.push({sect:'cardpay',id:c.id,name:c.name+' payment',amount:amt,day:clampDay(cardDueDay(c,vi)),variable:false,est:false});
+    if(amt<=0||c.id===autoSkip)return;
+    const due=clampDay(cardDueDay(c,vi)),day=c.autoPay&&!autoBusy?autoPayDay(c,vi,amt,due):due;
+    out.push({sect:'cardpay',id:c.id,name:c.name+' payment',amount:amt,day,variable:false,est:false,
+      dueTag:day!==due&&due!=null?`auto · due ${MON[m]} ${due}`:''});
   });
   return out;
 }
@@ -744,7 +772,7 @@ function paycheckPeriods(vi){
   const pool=[];
   [vi,vi+1].forEach(v=>{
     const ym=idxToYM(v);
-    calItems(v).forEach(i=>{if(i.day!=null)pool.push({sect:i.sect,id:i.id,name:i.name,amount:i.amount,est:i.est,day:i.day,vi:v,n:dayNum(ym.y,ym.m,i.day)});});
+    calItems(v).forEach(i=>{if(i.day!=null)pool.push({sect:i.sect,id:i.id,name:i.name,amount:i.amount,est:i.est,dueTag:i.dueTag,day:i.day,vi:v,n:dayNum(ym.y,ym.m,i.day)});});
   });
   return paydaysIn(vi).map(d=>{
     const start=dayNum(y,m,d),end=start+e;
@@ -814,6 +842,16 @@ function checkEnds(vi){
   checks.forEach(c=>{bal+=paycheckFor(c.vi)-c.total-c.spend;c.bal=bal;});
   return {checks,fromChecking:false};
 }
+// For each check, how much of what's left must stay put for what later checks in the month
+// still have to pay (a card payment on a later payday, rent paid ahead), and how much is
+// really free: the lowest end-of-window balance from that check on. by is the day of that
+// low point. keep is 0 when nothing later needs it.
+function keepFor(ends){
+  return ends.checks.map((x,j)=>{
+    const low=ends.checks.slice(j).reduce((m,k)=>k.bal<m.bal?k:m);
+    return {keep:Math.max(0,x.bal-low.bal),free:Math.max(0,low.bal),by:low.end-1};
+  });
+}
 // How much is safe to pay a card in a month: what that month's paychecks leave after every
 // bill, other cards' payments and spending, so the cushion already in checking is never
 // spent on the card. It is also capped so checking never goes below $0 on any day (the
@@ -876,7 +914,7 @@ function upcomingBills(fromN,toN){
 // ========== HOME TAB ==========
 // One line in a list of bills: optional date, colored dot, name, amount.
 function billRow(i,dateTxt){
-  return `<div class="dit"><span class="nm">${dateTxt?`<span class="pcdt">${dateTxt}</span>`:''}<span class="pd" style="background:${META[i.sect].col}"></span><span class="nmx">${esc(i.name)}${i.est?'<span class="est">est</span>':''}</span></span><span class="vl">${fmt(i.amount)}</span></div>`;
+  return `<div class="dit"><span class="nm">${dateTxt?`<span class="pcdt">${dateTxt}</span>`:''}<span class="pd" style="background:${META[i.sect].col}"></span><span class="nmx">${esc(i.name)}${i.est?'<span class="est">est</span>':''}${i.dueTag?`<span class="est">${i.dueTag}</span>`:''}</span></span><span class="vl">${fmt(i.amount)}</span></div>`;
 }
 // When you're short, show the biggest costs behind it.
 function whyShort(items,when){
@@ -951,8 +989,9 @@ function renderCoverage(){
   if(av){
     sub.innerHTML+=` <span class="${av.state==='ok'?'':'warnt'}">${esc(target.name)}: safe to pay ${fmt0(av.safe)} in ${m} · ${fmt0(av.planned)} planned · ${safeNote(av)}.</span>`;
   }
+  const keeps=keepFor(ends);
   const html=periods.map((p,pi)=>{
-    const sd=idxToYM(p.vi),lastDay=p.end-1,amt=paycheckFor(p.vi),x=ends.checks[pi];
+    const sd=idxToYM(p.vi),lastDay=p.end-1,amt=paycheckFor(p.vi),x=ends.checks[pi],kp=keeps[pi];
     const rows=p.items.length?p.items.map(i=>{
       const iy=idxToYM(i.vi);
       return billRow(i,MON[iy.m]+' '+i.day);
@@ -962,6 +1001,7 @@ function renderCoverage(){
       ${rows}
       <div class="pcft"><span>${p.items.length} bill${p.items.length===1?'':'s'} · ${fmt(p.total)}${x.spend>=0.5?` · ${fmt0(x.spend)} spending`:''}</span><span class="${x.bal<0?'neg':''}" title="${ends.fromChecking?'Your checking balance':'What this month\'s checks leave'} by ${fmtDay(lastDay)}, after every bill and spending.">${x.bal<0?'short '+fmt0(-x.bal):fmt0(x.bal)+' left'} by ${fmtDay(lastDay)}</span></div>
       ${ends.fromChecking?`<div class="pcbal"><span>Checking ${fmt0(x.carry)} before payday</span></div>`:''}
+      ${kp.keep>=0.5&&x.bal>=0?`<div class="pcbal" title="Later checks this month can't cover what's due without this money, so it isn't free to spend."><span>Keep ${fmt0(kp.keep)} for what's due by ${fmtDay(kp.by)}</span><span>${fmt0(kp.free)} free</span></div>`:''}
     </div>`;
   }).join('');
   document.getElementById('pcList').innerHTML=html;
@@ -991,12 +1031,12 @@ function renderCalendar(){
   let html='';
   [...new Set([...days,...pays,...(tday?[tday]:[])])].sort((a,b)=>a-b).forEach(dd=>{
     const isPay=pays.includes(dd),its=dated.filter(i=>i.day===dd).sort((a,b)=>b.amount-a.amount),isT=dd===tday;
+    if(isPay)html+=`<div class="payrow"><span class="ptag">payday ${MON[m]} ${dd}</span><span class="ptxt">paycheck in (${fmt(paycheckFor(selIdx))})</span></div>`;
     if(its.length||isT){
       html+=`<div class="day${isT?' today':''}"><div class="daynum ${isPay?'pay':''}"><div class="n">${dd}</div><div class="o">${isT?'today':ord(dd).replace(String(dd),'')}</div></div><div class="ditems">`+
         (its.length?its.map(i=>billRow(i,'')).join(''):'<div class="pcempty">Nothing due today.</div>')+
-        `</div><div class="daysub">${its.length?fmt(sum(its)):''}</div></div>`;
+        `</div><div class="daysub" title="Total for the day">${its.length>1?fmt(sum(its)):''}</div></div>`;
     }
-    if(isPay)html+=`<div class="payrow"><span class="ptag">payday ${MON[m]} ${dd}</span><span class="ptxt">paycheck in (${fmt(paycheckFor(selIdx))})</span></div>`;
   });
   document.getElementById('days').innerHTML=html||'<div class="empty">Nothing dated this month.</div>';
   document.getElementById('anytime').innerHTML=undated.length?undated.map(i=>
@@ -1355,7 +1395,7 @@ function renderCardBalances(){
     <div><span class="lab">Card</span><input value="${esc(c.name)}" data-input="ccbInput('${c.id}','name',this.value)"></div>
     <div><span class="lab" style="cursor:help" title="${balTitle}">Balance $ <span class="btag${isAct?' act':''}" id="ccbtag_${c.id}">${isAct?'actual':'proj'}</span></span><input class="mono" type="number" inputmode="decimal" value="${bal?Math.round(bal*100)/100:''}" placeholder="0" title="${balTitle}" data-input="ccbBalInput('${c.id}',this.value)"></div>
     <div><span class="lab">APR %</span><input class="mono" type="number" inputmode="decimal" value="${esc(c.apr||'')}" placeholder="0" data-input="ccbInput('${c.id}','apr',this.value)"></div>
-    <div><span class="lab" style="cursor:help" title="${dueTitle}">Due day <span class="btag" id="ccbduetag_${c.id}" style="display:${dueOv?'inline':'none'}">${esc(mLabel)} only</span></span><input class="mono" type="number" inputmode="numeric" min="1" max="31" value="${esc(cardDueDay(c,selIdx)||'')}" placeholder="—" title="${dueTitle}" data-input="ccbDueInput('${c.id}',this.value)"><button class="lnk" id="ccbdueall_${c.id}" style="display:${dueOv?'inline':'none'};font-size:11px;margin-top:3px" title="Make this day the normal due day for every month" data-click="ccbDueAll('${c.id}')">use every month</button></div>
+    <div><span class="lab" style="cursor:help" title="${dueTitle}">Due day <span class="btag" id="ccbduetag_${c.id}" style="display:${dueOv?'inline':'none'}">${esc(mLabel)} only</span></span><input class="mono" type="number" inputmode="numeric" min="1" max="31" value="${esc(cardDueDay(c,selIdx)||'')}" placeholder="—" title="${dueTitle}" data-input="ccbDueInput('${c.id}',this.value)"><button class="lnk" id="ccbdueall_${c.id}" style="display:${dueOv?'inline':'none'};font-size:11px;margin-top:3px" title="Make this day the normal due day for every month" data-click="ccbDueAll('${c.id}')">use every month</button><label class="autolab" title="The Calendar puts each month's payment on the last payday before the due day, so it goes to the card the day the money arrives. Only if checking stays at $0 or more; otherwise it stays on the due day. A day you type for one month still wins."><input type="checkbox" ${c.autoPay?'checked':''} data-change="ccbAuto('${c.id}',this.checked)">pay on payday</label></div>
     <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off.">Payment $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(c.payment||'')}" placeholder="0" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off." data-input="ccbInput('${c.id}','payment',this.value)"></div>
     <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate.">${esc(mLabel)} $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(hasOv?c.payMonths[key]:'')}" placeholder="${c.payment||0}" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate." data-input="ccbMonthInput('${c.id}',this.value)"></div>
     <div><span class="lab" style="color:var(--income);cursor:help" title="${availTitle}">${esc(mLabel)} safe to pay</span><span class="intv" id="ccbavail_${c.id}" title="${availTitle}" style="color:var(--income)">$0.00</span><span class="availx" id="ccbavailx_${c.id}"></span></div>
@@ -1413,7 +1453,7 @@ function ccbRecalc(){
       const a=cardSafePay(c,selIdx);
       av.textContent=a?fmt(a.safe):'—';
       av.style.color=a&&a.state!=='ok'?'var(--card)':'var(--income)';
-      if(avx){avx.textContent=a?`${fmt0(a.planned)} planned\n${safeNote(a)}`:'';avx.style.color=a&&a.state!=='ok'?'var(--card)':'';}
+      if(avx){const pd=a&&calItems(selIdx).find(i=>i.sect==='cardpay'&&i.id===c.id);avx.textContent=a?`${fmt0(a.planned)} planned${pd&&pd.day?` · pays ${MON[idxToYM(selIdx).m]} ${pd.day}`:''}\n${safeNote(a)}`:'';avx.style.color=a&&a.state!=='ok'?'var(--card)':'';}
     }
     totB+=bal; totI+=i; totP+=cardCashPay(c,selIdx);
   });
@@ -1547,6 +1587,12 @@ function ccbDuePatch(c){
   const ov=!!(c.dueMonths&&Object.prototype.hasOwnProperty.call(c.dueMonths,ymKey(selIdx)));
   ['ccbduetag_','ccbdueall_'].forEach(p=>{const e=document.getElementById(p+c.id);if(e)e.style.display=ov?'inline':'none';});
 }
+// Turns "pay on payday" on or off for a card.
+window.ccbAuto=(id,on)=>{
+  const c=S.ccBalances.find(x=>x.id===id);if(!c)return;
+  c.autoPay=on===true;
+  save();ccbRecalc();
+};
 // Makes the day set for the viewed month the card's normal due day for every month.
 window.ccbDueAll=(id)=>{
   const c=S.ccBalances.find(x=>x.id===id);if(!c)return;
@@ -2147,7 +2193,7 @@ document.getElementById('stmtFile').onchange=e=>{
 // and the listeners below carry it out. Only the functions named in ACTIONS can be called,
 // and only with plain values: quoted text, numbers, true/false, this.value, this.checked or
 // event. Anything else is ignored, so text that slips into the page cannot run as code.
-const ACTIONS=['addItem','adjModeChanged','cancelEdit','ccbAdd','ccbBalInput','ccbDel','ccbDueAll','ccbDueInput','ccbInput','ccbMonthInput','closeModal','commitEdit','confirmImport','del','delBill','discAdd','discClearEarlier','discDel','discSave','doExport','hideBanner','impClose','impCommit','impDest','impSet','impToggle','logWhat','openLog','projHover','projHoverOut','projMove','restorePrev','saveLog','selectMonth','setChargeCard','setChecking','setEditType','setPayoffStrategy','setView','startEdit','toggleAdd','toggleDone','toggleOn'];
+const ACTIONS=['addItem','adjModeChanged','cancelEdit','ccbAdd','ccbAuto','ccbBalInput','ccbDel','ccbDueAll','ccbDueInput','ccbInput','ccbMonthInput','closeModal','commitEdit','confirmImport','del','delBill','discAdd','discClearEarlier','discDel','discSave','doExport','hideBanner','impClose','impCommit','impDest','impSet','impToggle','logWhat','openLog','projHover','projHoverOut','projMove','restorePrev','saveLog','selectMonth','setChargeCard','setChecking','setEditType','setPayoffStrategy','setView','startEdit','toggleAdd','toggleDone','toggleOn'];
 // The Bills edit form: the "moved to day" box is only usable when "Moved to day" is chosen.
 function adjModeChanged(v){document.getElementById('ed_adjday').disabled=v!=='move';}
 window.adjModeChanged=adjModeChanged;

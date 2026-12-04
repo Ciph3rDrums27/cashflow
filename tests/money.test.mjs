@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,cardSafePay,checkEnds,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,cardSafePay,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -285,6 +285,51 @@ test('safe to pay never spends the cushion already in checking', () => {
   assert.equal(sp.state, 'ok'); assert.equal(sp.left, 0); assert.equal(sp.safe, 1900);
   // every card is offered the same leftover on top of its own plan
   assert.equal(a.cardSafePay(a.S.ccBalances[1], may).safe, 100);
+});
+
+test('"pay on payday" puts the payment on the last payday before the due day, if it fits', () => {
+  // made-up: Apple due May 30. Without its payment the checks end at
+  //   May 8:  2000 - phone 100 - 200 spending              = 1700
+  //   May 22: 1700 + 2000 - rent 1500 - other 100 - 200    = 1900
+  const a = loadApp(); const may = a.mi(2043, 4);
+  availSetup(a);
+  const apple = a.S.ccBalances[0];
+  apple.dueDay = 30; apple.autoPay = true;
+  const pay = () => a.calItems(may).find(i => i.sect === 'cardpay' && i.id === 'A');
+  // $1,800 goes on May 22, the last payday before the 30th: 1900 - 1800 stays above $0
+  apple.payMonths[MAY] = 1800;
+  assert.equal(pay().day, 22);
+  assert.equal(pay().dueTag, 'auto · due May 30');
+  // the tag travels into Paycheck coverage too
+  assert.equal(a.paycheckPeriods(may)[1].items.find(i => i.id === 'A').dueTag, 'auto · due May 30');
+  assert.equal(JSON.stringify(a.checkEnds(may).checks.map(x => x.bal)), '[1700,100]');
+  // the May 8 check ends at $1,700, but $1,600 of it is needed on May 22: only $100 is free
+  const kp = a.keepFor(a.checkEnds(may));
+  assert.equal(kp[0].keep, 1600); assert.equal(kp[0].free, 100);
+  assert.equal(kp[1].keep, 0);
+  // a smaller payment also waits for the later payday, not the first one it would fit on
+  apple.payMonths[MAY] = 1000;
+  assert.equal(pay().day, 22);
+  // $2,500 doesn't fit (1900 - 2500 < 0): it stays on the due day, where the short warning shows
+  apple.payMonths[MAY] = 2500;
+  assert.equal(pay().day, 30); assert.equal(pay().dueTag, '');
+  // due before the second payday: the last payday before it is May 8
+  apple.payMonths[MAY] = 1000; apple.dueDay = 20;
+  assert.equal(pay().day, 8);
+  // a day typed for this month wins, and switching off goes back to the due day
+  apple.dueDay = 30; apple.dueMonths[MAY] = 25;
+  assert.equal(pay().day, 25);
+  delete apple.dueMonths[MAY]; apple.autoPay = false;
+  assert.equal(pay().day, 30);
+  // other cards stay on their own due day
+  assert.equal(a.calItems(may).find(i => i.id === 'B').day, 28);
+});
+
+test('"pay on payday" is only ever on or off in saved data', () => {
+  const a = loadApp();
+  const S = a.use(base({ ccBalances: [{ id: 'x', name: 'X', autoPay: 'yes' }, { id: 'y', name: 'Y', autoPay: true }] }));
+  assert.equal(S.ccBalances[0].autoPay, false);
+  assert.equal(S.ccBalances[1].autoPay, true);
 });
 
 test('a past month holds nothing back from checks whose window is over', () => {
