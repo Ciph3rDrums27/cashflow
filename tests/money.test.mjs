@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -453,6 +453,23 @@ test('goals from saved data are checked and cleaned', () => {
   assert.equal(s.goals.length, 30);
   assert.equal(s.goals[1].by, '2043-05');
   assert.equal(JSON.stringify(a.use(base({})).goals), '[]');
+});
+
+// Made-up bill and card names.
+test('a bill with the same name as a card is flagged as possibly counted twice', () => {
+  const a = loadApp();
+  a.use(base({
+    ccBalances: [{ id: 'c1', name: 'Discover', apr: 20, payment: 50 }, { id: 'c2', name: 'Apple Card', apr: 25, payment: 100 }],
+    recurring: [
+      { id: 'r1', name: 'Discover card', amount: 60, day: 16 },
+      { id: 'r2', name: 'Apple Music', amount: 11, day: 3 },
+      { id: 'r3', name: 'Apple Card payment (autopay)', amount: 100, day: 28 },
+      { id: 'r4', name: 'Discover', amount: 60, day: 16, on: false },
+    ],
+    oneoff: [{ id: 'o1', name: 'DISCOVER CARD', amount: 200, date: '2043-05-01' }],
+  }));
+  const d = a.dupBills().map(x => x.it.id + '>' + x.c.id);
+  assert.equal(JSON.stringify(d), JSON.stringify(['r1>c1', 'r3>c2', 'o1>c1']));   // not Apple Music, not a paused bill
 });
 
 test('imported data with unsafe ids or odd values is cleaned up', () => {
