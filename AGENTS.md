@@ -22,7 +22,7 @@ applies to this app. Each section names the OWASP area it comes from.
 3. Before showing a change, run both checks and report the real results:
    - `node --test tests/*.test.mjs` (money maths, demo mode, security guardrails).
    - Open the app in a real browser and load every tab (Home, Calendar, Bills, Cards,
-     Settings) in normal mode and with `?demo=1`, with no console errors.
+     Goals, Settings) in normal mode and with `?demo=1`, with no console errors.
 4. Keep it simple. Prefer the smallest change that solves the problem; do not add layers,
    options or dependencies "for later".
 5. Do not state anything about the owner's real data. Use made-up numbers in tests,
