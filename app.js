@@ -31,6 +31,8 @@
 //   payoffStrategy - which card to pay first (avalanche or snowball)
 //   checking      - checking balance and the date you entered it
 //   merchantMap, imported - what the statement import remembers
+//   goals         - your goals, in your order: [{id, kind:'card'|'save', name, cardId,
+//                   amount, saved, by:'YYYY-MM'}] (see the GOALS block)
 //   lastExport    - date of your last backup
 //
 // Order of the file: settings and sample data, dates and pay, loading and
@@ -163,6 +165,11 @@ function demoSeed(){
       {id:'demoB', name:'Store card',   apr:29.99, payment:120, dueDay:6,  balanceMonths:{[ym(0)]:600}},
     ],
     chargeCardId:'demoA',
+    goals:[
+      {id:'demoG1', kind:'card', cardId:'demoA', by:ym(5)},
+      {id:'demoG2', kind:'save', name:'Moving fund', amount:3000, saved:800, by:ym(3)},
+      {id:'demoG3', kind:'save', name:'Emergency fund', amount:5000, saved:0, by:ym(12)},
+    ],
     checking:{amount:3200, date:at(0,now.getDate())},
     lastExport:at(0,now.getDate()),
   };
@@ -381,6 +388,17 @@ function normalize(s){
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s.checking.date||'')))s.checking.date='';
   if(s.payoffStrategy!=='snowball')s.payoffStrategy='avalanche';
   if(!s.merchantMap||typeof s.merchantMap!=='object')s.merchantMap={};
+  // Goals: kept in your order, at most 30. A card goal names a card by its id; a savings goal
+  // can name one too (saving up to pay it off in one payment).
+  s.goals=(Array.isArray(s.goals)?s.goals:[]).filter(g=>g&&typeof g==='object').slice(0,30).map(g=>({
+    id:safeId(g.id)?String(g.id):uid(),
+    kind:g.kind==='card'?'card':'save',
+    name:String(g.name==null?'':g.name).slice(0,80),
+    cardId:safeId(g.cardId)?String(g.cardId):'',
+    amount:Math.max(0,Number(g.amount)||0),
+    saved:Math.max(0,Number(g.saved)||0),
+    by:/^\d{4}-(0[1-9]|1[0-2])$/.test(String(g.by||''))?String(g.by):'',
+  }));
   if(!s.imported||typeof s.imported!=='object')s.imported={};
   if(s.lastExport!=null&&!/^\d{4}-\d{2}-\d{2}$/.test(String(s.lastExport)))delete s.lastExport;
   return s;
@@ -645,7 +663,7 @@ function cashOut(vi){return sectionSum('recurring',vi)+sectionSum('affirm',vi)+s
 function render(){
   renderHeader();
   renderIncomeBox();
-  if(view==='home'){renderHome();renderCards();renderProjection();renderDonut();}
+  if(view==='home'){renderHome();renderGoals();renderCards();renderProjection();renderDonut();}
   else if(view==='bills')renderSections();
   else if(view==='cards'){renderCardBalances();}
   else if(view==='calendar')renderCalendar();
@@ -1004,6 +1022,166 @@ function renderHome(){
   el.innerHTML=`<div class="hero-grid"><div class="hero-main">${main}${budget}<div class="hero-notes">${notes.map(n=>`<div>${n}</div>`).join('')}</div></div>
     <div class="hero-side"><div class="hero-lab">Due in the next 14 days</div>${side}</div></div>`;
 }
+
+// ========== GOALS ==========
+// Your goals, in your order, on Home. Two kinds:
+//   card - pay a card off by a month with its monthly payments. Its payments are already in
+//          your plan, so it runs alongside everything else. If the plan finishes late, it says
+//          how much more per paycheck finishes it on time.
+//   save - save an amount by a month (a move, a cushion, or the money to pay a card off in one
+//          payment). Savings goals take turns in your order: one starts getting money once the
+//          savings goal before it reaches its month; goals with the same month share paychecks.
+// The last line compares what the goals need per paycheck with what your paychecks free up
+// after every bill, card payment and spending (the same figures as Paycheck coverage).
+let goalsEditing=false;
+// Day number of the last day of a "YYYY-MM" month.
+function monthEndNum(by){const p=by.split('-').map(Number);return dayNum(p[0],p[1],0);}
+// Paydays from day a to day b, both included, as day numbers.
+function paydaysBetween(a,b){const out=[];for(let n=a;n<=b;n++){const t=dayNumToDate(n);if(isPayday(t.y,t.m,t.d))out.push(n);}return out;}
+// A card goal: when the plan pays it off, and if that is after the goal's month, the extra a
+// month (and per paycheck) that finishes it on time.
+function cardGoal(g,c,cur,tNow){
+  if(balanceFor(c,cur)<=0)return {state:'paid'};
+  const po=payoffPlan(c,cur,0);
+  if(!g.by)return {state:po.state==='ok'?'nodate':'never',v:po.v};
+  const target=monthStartIdx(g.by);
+  if(po.state==='ok'&&po.v<=target)return {state:'ok',v:po.v};
+  if(target<cur)return {state:'passed',v:po.state==='ok'?po.v:null};
+  // smallest extra a month that pays it off by the target month
+  let lo=0,hi=Math.max(100,balanceFor(c,cur)*2);
+  const fits=x=>{const r=payoffPlan(c,cur,0,x);return r.state==='ok'&&r.v<=target;};
+  if(!fits(hi))return {state:'late',v:po.state==='ok'?po.v:null};
+  for(let i=0;i<40;i++){const mid=(lo+hi)/2;if(fits(mid))hi=mid;else lo=mid;}
+  const checks=paydaysBetween(tNow,monthEndNum(g.by)).length;
+  return {state:'late',v:po.state==='ok'?po.v:null,extra:hi,perCheck:checks?hi*(target-cur+1)/checks:null,checks};
+}
+// Works out every goal, in your order, and the paycheck check at the end.
+function goalPlan(){
+  const cur=curIdx(),tNow=todayNum(),np=nextPayday(tNow-1);
+  const saves=[];
+  const rows=(S.goals||[]).map(g=>{
+    const c=g.cardId?(S.ccBalances||[]).find(x=>x.id===g.cardId):null;
+    if(g.kind==='card'){
+      if(!c)return {g,state:'nocard'};
+      return Object.assign({g,c,name:'Pay off '+c.name},cardGoal(g,c,cur,tNow));
+    }
+    const r={g,c,name:g.name||'Savings goal'};
+    // saving to pay a card off in one payment: the target is its balance by then, unless typed
+    r.target=g.amount>0?g.amount:(c&&g.by?balanceFor(c,monthStartIdx(g.by)):0);
+    r.left=Math.max(0,r.target-g.saved);
+    if(!g.by){r.state='nodate';return r;}
+    if(r.target>0&&r.left<0.5){r.state='done';saves.push(g);return r;}
+    if(r.target<=0){r.state='noamount';return r;}
+    const end=monthEndNum(g.by);
+    if(end<tNow){r.state='passed';return r;}
+    // starts once the last earlier-dated savings goal before it in your list reaches its month
+    let start=tNow;
+    saves.forEach(p=>{if(p.by&&p.by<g.by)start=Math.max(start,monthEndNum(p.by)+1);});
+    saves.push(g);
+    const pays=paydaysBetween(start,end);
+    r.start=start;r.checks=pays.length;r.first=pays[0];r.last=pays[pays.length-1];
+    if(!pays.length){r.state='nochecks';return r;}
+    r.state='ok';r.perCheck=r.left/pays.length;
+    r.now=np!=null&&np>=start&&np<=end;
+    return r;
+  });
+  // What paychecks free up after bills, card payments and spending, this month and the next two.
+  let sum=0,n=0;
+  for(let v=cur;v<cur+3;v++){const ce=checkEnds(v);if(!ce)continue;ce.checks.forEach(x=>{sum+=paycheckFor(x.vi)-x.total-x.spend;n++;});}
+  const need=rows.reduce((t,r)=>t+(r.state==='ok'&&r.now?r.perCheck:0)+(r.state==='late'&&r.perCheck?r.perCheck:0),0);
+  return {rows,free:n?sum/n:null,need,from:cur,to:cur+2,np};
+}
+// Month index to "Mar 2027".
+function monLabel(v){const {y,m}=idxToYM(v);return MON[m]+' '+y;}
+function byLabel(by){return by?monLabel(monthStartIdx(by)):'';}
+// The Goals panel on Home.
+function renderGoals(){
+  const el=document.getElementById('goals');if(!el)return;
+  if(goalsEditing){el.innerHTML=goalsEditHTML();return;}
+  const gp=goalPlan();
+  if(!gp.rows.length){
+    el.innerHTML=`<h2>Goals</h2><p class="ph">Add what you're working toward: paying off a card by a month, or saving an amount by a month. Each one shows whether you're on track and what it needs per paycheck.</p><div style="margin-top:10px"><button class="btn sm" data-click="goalEdit(true)">+ Add a goal</button></div>`;
+    return;
+  }
+  const rows=gp.rows.map((r,i)=>{
+    const g=r.g;let tag='',sub='';
+    if(r.state==='nocard'){tag='<span class="warnt">pick a card</span>';sub='The card for this goal is no longer on the Cards tab.';}
+    else if(g.kind==='card'){
+      const fin=r.v!=null?monLabel(r.v):null;
+      if(r.state==='paid'){tag='<span class="okt">● Paid off</span>';}
+      else if(r.state==='ok'){tag='<span class="okt">● On track</span>';sub=`Your planned payments finish it in ${fin}.`;}
+      else if(r.state==='nodate'){sub=`Your planned payments finish it in ${fin}. Add a month to track it.`;}
+      else if(r.state==='never'){tag='<span class="warnt">● Not finishing</span>';sub='Your planned payments never pay it off. Raise the payment on the Cards tab.';}
+      else if(r.state==='passed'){tag='<span class="warnt">● Date passed</span>';sub=fin?`Your planned payments finish it in ${fin}.`:'Your planned payments never pay it off.';}
+      else{tag='<span class="warnt">● Late</span>';sub=(fin?`Your planned payments finish it in ${fin}.`:'Your planned payments never pay it off.')+(r.perCheck?` Add about ${fmt0(r.perCheck)} per paycheck (${fmt0(r.extra)} a month) to finish by ${byLabel(g.by)}.`:` Raise the payment on the Cards tab to finish by ${byLabel(g.by)}.`);}
+    }else{
+      const prog=r.target>0?`${fmt0(g.saved)} of ${fmt0(r.target)}`:'';
+      if(r.state==='done'){tag='<span class="okt">● Saved</span>';sub=prog;}
+      else if(r.state==='nodate'){tag=prog;sub='Add a month to see what it needs per paycheck.';}
+      else if(r.state==='noamount'){sub=r.c?`${esc(r.c.name)} is projected to be paid off by then.`:'Add an amount to see what it needs per paycheck.';}
+      else if(r.state==='passed'){tag=`<span class="warnt">● Date passed</span>`;sub=prog+(r.left>0?` · ${fmt0(r.left)} to go`:'');}
+      else if(r.state==='nochecks'){tag=prog;sub=`<span class="warnt">No paychecks left before the end of ${byLabel(g.by)}.</span>`;}
+      else{
+        tag=prog;
+        const when=r.start>todayNum()?`starts ${fmtDay(r.first)}, `:'';
+        sub=`Needs ${fmt0(r.perCheck)} per paycheck · ${when}${r.checks} paycheck${r.checks===1?'':'s'} through ${fmtDay(r.last)}`;
+        if(r.c&&!(g.amount>0))sub+=` · target is ${esc(r.c.name)}'s projected balance then`;
+      }
+    }
+    const title=g.kind==='card'?esc(r.name||'Pay off a card')+(g.by?' by '+byLabel(g.by):''):esc(r.name)+(g.by?' by '+byLabel(g.by):'');
+    return `<div class="goal"><div class="goalh"><span class="goaln">${i+1}</span><span class="goalt">${title}</span><span class="goals mono">${tag}</span></div>${sub?`<div class="goalsub">${sub}</div>`:''}</div>`;
+  }).join('');
+  let foot='';
+  if(gp.free!=null){
+    const span=gp.from===gp.to?MON[idxToYM(gp.from).m]:MON[idxToYM(gp.from).m]+'–'+MON[idxToYM(gp.to).m];
+    if(gp.free<0)foot=`<span class="warnt">After bills, card payments and spending, your paychecks come up about ${fmt0(-gp.free)} short each (${span}), so there is nothing left for goals yet.</span>`;
+    else{
+      foot=`After bills, card payments and spending, each paycheck frees up about ${fmt0(gp.free)} (${span}).`;
+      if(gp.need>0.5){const d=gp.free-gp.need;foot+=` The goals running now need ${fmt0(gp.need)} per paycheck. `+(d>=0?`<span class="okt">That fits, with ${fmt0(d)} to spare.</span>`:`<span class="warnt">That's ${fmt0(-d)} more than you have.</span>`);}
+    }
+  }
+  el.innerHTML=`<div class="goalbar"><h2>Goals</h2><button class="lnk" data-click="goalEdit(true)">Edit</button></div>${rows}${foot?`<div class="goalfoot">${foot}</div>`:''}`;
+}
+// The edit form: one row per goal with its fields, order buttons and delete.
+function goalsEditHTML(){
+  const cards=S.ccBalances||[];
+  const cardOpts=(sel,none)=>(none?`<option value=""${sel?'':' selected'}>${none}</option>`:'')+cards.map(c=>`<option value="${esc(c.id)}"${c.id===sel?' selected':''}>${esc(c.name)}</option>`).join('');
+  const rows=(S.goals||[]).map((g,i,a)=>{
+    const id=g.id;
+    const kind=`<label>Goal<select data-change="goalSet('${id}','kind',this.value)"><option value="card"${g.kind==='card'?' selected':''}>Pay off a card</option><option value="save"${g.kind==='save'?' selected':''}>Save up</option></select></label>`;
+    const by=`<label>By month<input type="month" placeholder="YYYY-MM" value="${esc(g.by)}" data-change="goalSet('${id}','by',this.value)"></label>`;
+    const fields=g.kind==='card'
+      ?`<label>Card<select data-change="goalSet('${id}','cardId',this.value)">${cardOpts(g.cardId,cards.length?'':'No cards yet')}</select></label>${by}`
+      :`<label>Name<input value="${esc(g.name)}" placeholder="e.g. Moving fund" data-change="goalSet('${id}','name',this.value)"></label><label>Amount $<input class="mono" type="number" inputmode="decimal" value="${esc(g.amount||'')}" placeholder="${g.cardId?'card balance':'0'}" data-change="goalSet('${id}','amount',this.value)"></label><label>Saved so far $<input class="mono" type="number" inputmode="decimal" value="${esc(g.saved||'')}" placeholder="0" data-change="goalSet('${id}','saved',this.value)"></label>${by}<label title="Saving up to pay a card off in one payment? Pick it, and leave Amount blank to use its projected balance in that month.">To pay off<select data-change="goalSet('${id}','cardId',this.value)">${cardOpts(g.cardId,'(no card)')}</select></label>`;
+    return `<div class="goaledit"><span class="goaln">${i+1}</span><div class="formrow">${kind}${fields}</div><div class="goalbtns"><button class="icon-btn" title="Move up" aria-label="Move up" ${i?'':'disabled'} data-click="goalMove('${id}',-1)">↑</button><button class="icon-btn" title="Move down" aria-label="Move down" ${i<a.length-1?'':'disabled'} data-click="goalMove('${id}',1)">↓</button><button class="icon-btn" title="Delete goal" aria-label="Delete goal" data-click="goalDel('${id}')">🗑</button></div></div>`;
+  }).join('');
+  return `<div class="goalbar"><h2>Goals</h2><button class="btn" data-click="goalEdit(false)">Done</button></div><p class="ph">In your order. Savings goals take turns: each starts once the one before it reaches its month (same month = shared).</p>${rows}<div style="margin-top:10px"><button class="btn sm" data-click="goalAdd()">+ Add a goal</button></div>`;
+}
+// Opens or closes the edit form.
+window.goalEdit=on=>{goalsEditing=!!on;if(on&&!(S.goals||[]).length)goalAddRow();renderGoals();};
+// A new goal: a card goal for the first card in payoff order with no goal yet, else savings.
+function goalAddRow(){
+  if(!S.goals)S.goals=[];if(S.goals.length>=30)return;
+  const used=new Set(S.goals.filter(g=>g.kind==='card').map(g=>g.cardId));
+  const c=rankCards(curIdx()).find(x=>!used.has(x.id));
+  S.goals.push(c?{id:uid(),kind:'card',name:'',cardId:c.id,amount:0,saved:0,by:''}:{id:uid(),kind:'save',name:'',cardId:'',amount:0,saved:0,by:''});
+}
+window.goalAdd=()=>{goalAddRow();save();renderGoals();};
+// Changes one field. Text and numbers save without redrawing so typing isn't interrupted;
+// the kind and card choices redraw the row's fields.
+window.goalSet=(id,field,v)=>{
+  const g=(S.goals||[]).find(x=>x.id===id);if(!g)return;
+  if(field==='kind'){g.kind=v==='card'?'card':'save';if(g.kind==='card'&&!g.cardId&&(S.ccBalances||[]).length)g.cardId=S.ccBalances[0].id;}
+  else if(field==='cardId'){g.cardId=(S.ccBalances||[]).some(c=>c.id===v)?v:'';}
+  else if(field==='name')g.name=String(v).slice(0,80);
+  else if(field==='amount'||field==='saved')g[field]=Math.max(0,Number(v)||0);
+  else if(field==='by'){if(v===''||/^\d{4}-(0[1-9]|1[0-2])$/.test(v))g.by=v;else{renderGoals();return;}}
+  else return;
+  save();
+  if(field==='kind'||field==='cardId')renderGoals();
+};
+window.goalMove=(id,d)=>{const a=S.goals||[],i=a.findIndex(x=>x.id===id),j=i+d;if(i<0||j<0||j>=a.length)return;[a[i],a[j]]=[a[j],a[i]];save();renderGoals();};
+window.goalDel=id=>{S.goals=(S.goals||[]).filter(x=>x.id!==id);save();renderGoals();};
 
 // ========== CALENDAR TAB ==========
 // Paycheck coverage: one box per paycheck showing the bills it covers until the next payday,
@@ -1453,7 +1631,9 @@ function renderCardBalances(){
 // Returns state 'ok' with the payoff month (v), the number of months (n) and the interest
 // paid; 'nopay' if no payment is set; 'under' if the payment never clears the balance;
 // 'none' if nothing is owed. It gives up after 30 years.
-function payoffPlan(c,from,charge){
+// extra: an amount added to every month's planned payment (the Goals panel uses it to find
+// what finishes a card by a date).
+function payoffPlan(c,from,charge,extra){
   const im=(Number(c.apr)||0)/100/12, ch=Number(charge)||0, start=balanceFor(c,from);
   if(start<=0)return {state:'none',interest:0};
   let bal=start,interest=0;
@@ -1461,7 +1641,7 @@ function payoffPlan(c,from,charge){
     const key=ymKey(v);
     if(v>from&&c.balanceMonths&&c.balanceMonths[key]!=null)bal=Math.max(0,Number(c.balanceMonths[key])||0);
     const ov=c.payMonths&&c.payMonths[key];
-    const pay=ov!=null?Number(ov):Math.min(Number(c.payment)||0,bal);
+    const pay=Math.min(bal,(ov!=null?Number(ov):Math.min(Number(c.payment)||0,bal))+(Number(extra)||0));
     const after=Math.max(0,bal-pay);
     if(after<0.005)return {state:'ok',n:v-from+1,v,paid:interest,charge:ch};
     const int=after*im;
@@ -2231,7 +2411,7 @@ document.getElementById('stmtFile').onchange=e=>{
 // and the listeners below carry it out. Only the functions named in ACTIONS can be called,
 // and only with plain values: quoted text, numbers, true/false, this.value, this.checked or
 // event. Anything else is ignored, so text that slips into the page cannot run as code.
-const ACTIONS=['addItem','adjModeChanged','cancelEdit','ccbAdd','ccbAuto','ccbBalInput','ccbDel','ccbDueAll','ccbDueInput','ccbInput','ccbMonthInput','closeModal','commitEdit','confirmImport','del','delBill','discAdd','discClearEarlier','discDel','discSave','doExport','hideBanner','impClose','impCommit','impDest','impSet','impToggle','logWhat','openLog','projHover','projHoverOut','projMove','restorePrev','saveLog','selectMonth','setChargeCard','setChecking','setEditType','setPayoffStrategy','setView','startEdit','toggleAdd','toggleDone','toggleOn'];
+const ACTIONS=['addItem','goalAdd','goalDel','goalEdit','goalMove','goalSet','adjModeChanged','cancelEdit','ccbAdd','ccbAuto','ccbBalInput','ccbDel','ccbDueAll','ccbDueInput','ccbInput','ccbMonthInput','closeModal','commitEdit','confirmImport','del','delBill','discAdd','discClearEarlier','discDel','discSave','doExport','hideBanner','impClose','impCommit','impDest','impSet','impToggle','logWhat','openLog','projHover','projHoverOut','projMove','restorePrev','saveLog','selectMonth','setChargeCard','setChecking','setEditType','setPayoffStrategy','setView','startEdit','toggleAdd','toggleDone','toggleOn'];
 // The Bills edit form: the "moved to day" box is only usable when "Moved to day" is chosen.
 function adjModeChanged(v){document.getElementById('ed_adjday').disabled=v!=='move';}
 window.adjModeChanged=adjModeChanged;

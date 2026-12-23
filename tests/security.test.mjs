@@ -14,7 +14,7 @@ const appJs = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 function loadApp() {
   let js = appJs;
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,guessDest,runAction,ACTIONS,window,
+  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,guessDest,runAction,ACTIONS,window,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},
     edit(sect,id){editing={sect,id};},next(){selIdx=curIdx()+1;},showAll(){SECTKEYS.forEach(k=>{doneOpen[k]=true;addOpen[k]=true;});addOpen.disc=true;},get S(){return S}};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
@@ -129,6 +129,27 @@ test('the "save for the next paycheck" line is plain text with a hostile card na
   assert.ok(!out.includes('<xss-probe'), 'injected tag in output');
   assert.ok(!out.includes('data-probe="'), 'broke out of a double-quoted attribute');
   assert.ok(!out.includes("data-probe='"), 'broke out of a single-quoted attribute');
+});
+
+test('a hostile backup cannot inject HTML into the Goals panel, in view or edit mode', () => {
+  const a = loadApp();
+  const cur = a.curIdx(), k = a.ymKey(cur), later = a.ymKey(cur + 6);
+  a.use({
+    ccBalances: [{ id: 'c1', name: EVIL, apr: 20, payment: 50, dueDay: 5, balanceMonths: { [k]: 3000 } }],
+    goals: [
+      { id: 'g1', kind: 'card', cardId: 'c1', by: a.ymKey(cur + 2) },
+      { id: 'g2', kind: 'save', name: EVIL, amount: EVIL, saved: EVIL, by: EVIL, cardId: EVIL },
+      { id: 'g3', kind: 'save', name: EVIL, cardId: 'c1', by: later },
+      { id: EVIL, kind: EVIL, name: EVIL, amount: 500, by: later },
+    ],
+  });
+  for (const editing of [false, true]) {
+    a.window.goalEdit(editing);
+    const out = a.drawn('goals');
+    assert.ok(out.length > 100, 'goals panel drawn');
+    assert.ok(!out.includes('<xss-probe'), 'injected tag in goals');
+    assert.ok(!out.includes('data-probe="') && !out.includes("data-probe='"), 'broke out of an attribute in goals');
+  }
 });
 
 test('ids from a backup are replaced unless they are plain letters, digits, _ or -', () => {

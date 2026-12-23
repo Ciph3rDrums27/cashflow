@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -395,6 +395,64 @@ test('pay dates are read from pasted text and only real dates are kept', () => {
   assert.equal(JSON.stringify(s.payDates), JSON.stringify(['2043-01-08', '2043-01-22', '2043-02-05']));
   assert.equal(JSON.stringify(a.use(base({ payDates: 'not a list' })).payDates), '[]');
   assert.equal(JSON.stringify(a.use(base({})).payDates), '[]');
+});
+
+// Goals. Made-up amounts; months are counted from today so the tests never go stale.
+test('a card goal is on track when planned payments finish it in time, and says what finishes it if not', () => {
+  const a = loadApp(); const cur = a.curIdx();
+  a.use(base({ ccBalances: [{ id: 'c', name: 'Card C', apr: 0, payment: 100, balanceMonths: { [a.ymKey(cur)]: 1000 } }],
+    goals: [{ id: 'g1', kind: 'card', cardId: 'c', by: a.ymKey(cur + 11) }, { id: 'g2', kind: 'card', cardId: 'c', by: a.ymKey(cur + 4) }] }));
+  const [ok, late] = a.goalPlan().rows;
+  assert.equal(ok.state, 'ok'); assert.equal(ok.v, cur + 9);              // 10 payments of $100
+  assert.equal(late.state, 'late');
+  assert.ok(Math.abs(late.extra - 100) < 0.01, String(late.extra));       // $200 a month for 5 months
+  const checks = a.paydaysBetween(a.todayNum(), a.monthEndNum(a.ymKey(cur + 4))).length;
+  assert.ok(Math.abs(late.perCheck - late.extra * 5 / checks) < 0.01);
+});
+
+test('savings goals take turns in list order; goals with the same month share paychecks', () => {
+  const a = loadApp(); const cur = a.curIdx(), t = a.todayNum();
+  const A = a.ymKey(cur + 2), B = a.ymKey(cur + 6);
+  a.use(base({ goals: [
+    { id: 'a', kind: 'save', name: 'First', amount: 1000, saved: 400, by: A },
+    { id: 'b', kind: 'save', name: 'Second', amount: 900, by: B },
+    { id: 'c', kind: 'save', name: 'Third', amount: 300, by: B },
+    { id: 'd', kind: 'save', name: 'Earlier date, listed later', amount: 200, by: A },
+    { id: 'e', kind: 'save', name: 'Already there', amount: 100, saved: 150, by: B },
+  ] }));
+  const [r1, r2, r3, r4, r5] = a.goalPlan().rows;
+  const p1 = a.paydaysBetween(t, a.monthEndNum(A)), p2 = a.paydaysBetween(a.monthEndNum(A) + 1, a.monthEndNum(B));
+  assert.equal(r1.start, t); assert.equal(r1.checks, p1.length); assert.ok(Math.abs(r1.perCheck - 600 / p1.length) < 0.01);
+  assert.equal(r2.start, a.monthEndNum(A) + 1); assert.equal(r2.checks, p2.length); assert.ok(Math.abs(r2.perCheck - 900 / p2.length) < 0.01);
+  assert.equal(r3.start, r2.start);                                       // same month as Second: shares its paychecks
+  assert.equal(r4.start, t);                                              // nothing earlier-dated ahead of it
+  assert.equal(r5.state, 'done');
+  // What the goals need from the next paycheck: only the ones running then.
+  const np = a.nextPayday(t - 1);
+  const running = [r1, r2, r3, r4].filter(r => np >= r.start && np <= a.monthEndNum(r.g.by));
+  assert.ok(Math.abs(a.goalPlan().need - running.reduce((s, r) => s + r.perCheck, 0)) < 0.01);
+});
+
+test('saving up to pay a card off in one payment targets its projected balance by then', () => {
+  const a = loadApp(); const cur = a.curIdx();
+  a.use(base({ ccBalances: [{ id: 'd', name: 'Card D', apr: 0, payment: 50, balanceMonths: { [a.ymKey(cur)]: 800 } }],
+    goals: [{ id: 'g', kind: 'save', name: 'Card D lump', cardId: 'd', by: a.ymKey(cur + 4) }] }));
+  const r = a.goalPlan().rows[0];
+  assert.equal(r.target, 600);                                            // 800 less four $50 payments
+  a.S.goals[0].amount = 700;
+  assert.equal(a.goalPlan().rows[0].target, 700);                         // a typed amount wins
+});
+
+test('goals from saved data are checked and cleaned', () => {
+  const a = loadApp();
+  const s = a.use(base({ goals: [{ id: "x');", kind: 'weird', name: 7, cardId: 'a b', amount: '-5', saved: 'lots', by: '2043-13' }, null, 'junk',
+    ...Array.from({ length: 40 }, (_, i) => ({ id: 'g' + i, kind: 'card', by: '2043-05' }))] }));
+  const g = s.goals[0];
+  assert.match(g.id, /^[A-Za-z0-9_-]+$/); assert.equal(g.kind, 'save'); assert.equal(g.name, '7');
+  assert.equal(g.cardId, ''); assert.equal(g.amount, 0); assert.equal(g.saved, 0); assert.equal(g.by, '');
+  assert.equal(s.goals.length, 30);
+  assert.equal(s.goals[1].by, '2043-05');
+  assert.equal(JSON.stringify(a.use(base({})).goals), '[]');
 });
 
 test('imported data with unsafe ids or odd values is cleaned up', () => {
