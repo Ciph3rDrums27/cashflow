@@ -75,6 +75,11 @@
   @media(max-width:900px){.cards{grid-template-columns:repeat(2,1fr)}}
 
   .section{margin-top:16px}
+  .subsec{margin-top:14px;padding-top:12px;border-top:1px solid var(--line)} .sechead+.subsec,.ph+.subsec{border-top:none;padding-top:0;margin-top:6px}
+  .sechead.subhead{margin-bottom:2px} .sechead.subhead .tt{font-family:-apple-system,system-ui,'Helvetica Neue',Arial,sans-serif;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--mute);gap:7px}
+  .sechead.subhead .tt .pd{width:8px;height:8px;border-radius:3px} .sechead.subhead .sectot{font-size:12px}
+  .grpadd{margin-top:12px;display:flex;gap:8px;flex-wrap:wrap}
+  .dupnote{font-size:13px;line-height:1.55;border-left:3px solid var(--gold)} .dupnote div+div{margin-top:6px}
   .sechead{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px;margin-bottom:8px}
   .sechead .tt{display:flex;align-items:center;gap:9px;font-family:ui-serif,'New York',Georgia,'Times New Roman',serif;font-size:18px}
   .sechead .tt .pd{width:11px;height:11px;border-radius:4px}
@@ -385,6 +390,7 @@
       <div class="insight" id="ccBalSummary" style="border-left-color:var(--card)"></div>
       <div id="payoffProj"></div>
     </div>
+    <div id="cardSections"></div>
   </div>
 
   <div id="calendarView" class="view">

@@ -665,7 +665,7 @@ function render(){
   renderIncomeBox();
   if(view==='home'){renderHome();renderCards();renderProjection();renderDonut();}
   else if(view==='bills')renderSections();
-  else if(view==='cards'){renderCardBalances();}
+  else if(view==='cards'){renderCardBalances();renderSections();}
   else if(view==='calendar')renderCalendar();
   else if(view==='goals')renderGoals();
   else renderSettings();
@@ -1507,9 +1507,50 @@ function renderDonut(){
 // Shows or hides the finished items in a list on the Bills tab.
 window.toggleDone=(sect)=>{doneOpen[sect]=!doneOpen[sect];renderSections();};
 // Draws all six lists on the Bills tab.
+// Bills tab: what leaves checking, in three groups (recurring with Discretionary, payment
+// plans, one-time). Cards tab: what is charged to a card (card plans and card charges), under
+// the card balances. Both are drawn together, so a click that changes either list redraws it.
 function renderSections(){
-  // Discretionary sits after Recurring expenses.
-  document.getElementById('sections').innerHTML=SECTKEYS.map(k=>sectionHTML(k)+(k==='recurring'?discSectionHTML():'')).join('');
+  const bills=document.getElementById('sections');
+  if(bills)bills.innerHTML=dupNoteHTML()+sectionHTML('recurring')+discSectionHTML()
+    +groupHTML('Payment plans','var(--affirm)',['affirm','payin4'],'Nothing here yet. Add a loan you pay monthly from checking (Affirm, Sunbit, Klarna) or a purchase split into 4 payments.')
+    +sectionHTML('oneoff');
+  const cards=document.getElementById('cardSections');
+  if(cards)cards.innerHTML=groupHTML('Charged to your cards','var(--card)',['ccplans','card'],'Nothing here yet. Add a purchase financed on a card (a card plan) or something you charge to a card, like a subscription.',
+    'These add to the balance of the card chosen under "New charges land on". They never come out of checking; the card payment does.');
+}
+// Several lists in one panel, e.g. Payment plans = installment loans + Pay in 4. Each list
+// keeps its own columns; a list with nothing in it is left out until you add to it.
+function groupHTML(title,color,sects,empty,note){
+  const m=MON[idxToYM(selIdx).m],tot=sects.reduce((t,k)=>t+sectionSum(k,selIdx),0);
+  const shown=sects.filter(k=>S[k].length||addOpen[k]||editing.sect===k);
+  return `<div class="section panel">
+    <div class="sechead"><div class="tt"><span class="pd" style="background:${color}"></span>${title}</div><div class="sectot">${fmt(tot)} / mo · ${m}</div></div>
+    ${note?`<p class="ph" style="margin-top:0">${note}</p>`:''}
+    ${shown.map(k=>sectionHTML(k,true)).join('')||`<div class="empty">${empty}</div>`}
+    <div class="grpadd">${sects.map(k=>`<button class="btn${addOpen[k]?'':' sm'}" data-click="toggleAdd('${k}')">${addOpen[k]?'Cancel':'+ Add '+addLabel(k)}</button>`).join('')}</div>
+  </div>`;
+}
+// The words that make two names "the same": lower case, without "card", "payment" and the
+// like, and without anything in brackets. "Discover card" and "Discover" both give "discover".
+const DUP_STOP=new Set(['card','cards','credit','payment','payments','pmt','bill','autopay','monthly','the']);
+function nameKey(n){return String(n).toLowerCase().replace(/\(.*?\)/g,' ').split(/[^a-z0-9]+/).filter(w=>w&&!DUP_STOP.has(w)).sort().join(' ');}
+// Bills that look like a card on the Cards tab: the card's payment is already counted there,
+// so the bill would count it a second time. [{it, c}]
+function dupBills(){
+  const cards=(S.ccBalances||[]).map(c=>({c,k:nameKey(c.name)})).filter(x=>x.k);
+  const out=[];
+  ['recurring','affirm','payin4','oneoff'].forEach(sect=>(S[sect]||[]).forEach(it=>{
+    if(it.on===false)return;
+    const k=nameKey(it.name),hit=k&&cards.find(x=>x.k===k);
+    if(hit)out.push({sect,it,c:hit.c});
+  }));
+  return out;
+}
+function dupNoteHTML(){
+  const d=dupBills();
+  if(!d.length)return '';
+  return `<div class="panel dupnote">${d.map(x=>`<div><span class="warnt">May be counted twice:</span> the bill <strong>${esc(x.it.name)}</strong> looks like your <strong>${esc(x.c.name)}</strong> card on the Cards tab, which already counts its payment. Keep it in one place: delete this bill, or set the card's payment to $0.</div>`).join('')}</div>`;
 }
 
 // ---------- Discretionary section ----------
@@ -1837,7 +1878,8 @@ window.ccbDel=(id)=>{
 // ========== BILLS TAB ==========
 // Builds one list (e.g. Recurring expenses): the heading with its total, the rows sorted by
 // day, and the add form.
-function sectionHTML(sect){
+// One list. sub: drawn inside a group (smaller heading, the group has the add buttons).
+function sectionHTML(sect,sub){
   const cfg=SECT[sect],tot=sectionSum(sect,selIdx),m=MON[idxToYM(selIdx).m];
   const pausedN=S[sect].filter(x=>x.on===false).length;
   const pausedTxt=pausedN?` · <span style="color:var(--faint)">${pausedN} paused</span>`:'';
@@ -1863,6 +1905,11 @@ function sectionHTML(sect){
     :sect==='card'
     ?`<th>Item</th><th>Date</th><th>Type</th><th class="amt">Amount</th><th style="width:60px"></th>`
     :`<th>Item</th><th>Next payment</th><th>Payments left</th><th class="amt">Monthly $</th><th style="width:60px"></th>`;
+  if(sub)return `<div class="subsec">
+    <div class="sechead subhead"><div class="tt"><span class="pd" style="background:${cfg.color}"></span>${cfg.title}</div><div class="sectot">${fmt(tot)} / mo${pausedTxt}${doneTxt}</div></div>
+    <table><thead><tr>${ths}</tr></thead><tbody>${rows}</tbody></table>
+    ${addFormHTML(sect)}
+  </div>`;
   return `<div class="section panel">
     <div class="sechead"><div class="tt"><span class="pd" style="background:${cfg.color}"></span>${cfg.title}</div><div class="sectot">${fmt(tot)} / mo · ${m}${pausedTxt}${doneTxt}</div></div>
     <table><thead><tr>${ths}</tr></thead><tbody>${rows}</tbody></table>

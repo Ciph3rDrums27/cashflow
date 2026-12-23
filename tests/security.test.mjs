@@ -14,7 +14,7 @@ const appJs = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 function loadApp() {
   let js = appJs;
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,guessDest,runAction,ACTIONS,window,
+  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,renderSections,guessDest,runAction,ACTIONS,window,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},
     edit(sect,id){editing={sect,id};},next(){selIdx=curIdx()+1;},showAll(){SECTKEYS.forEach(k=>{doneOpen[k]=true;addOpen[k]=true;});addOpen.disc=true;},get S(){return S}};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
@@ -149,6 +149,31 @@ test('a hostile backup cannot inject HTML into the Goals panel, in view or edit 
     assert.ok(out.length > 100, 'goals panel drawn');
     assert.ok(!out.includes('<xss-probe'), 'injected tag in goals');
     assert.ok(!out.includes('data-probe="') && !out.includes("data-probe='"), 'broke out of an attribute in goals');
+  }
+});
+
+test('a hostile backup cannot inject HTML into the grouped Bills and Cards lists or the counted-twice note', () => {
+  const a = loadApp();
+  const k = a.ymKey(a.curIdx());
+  a.use({
+    affirm: [{ id: 'a1', name: EVIL, amount: EVIL, date: k + '-05', left: EVIL }],
+    payin4: [{ id: 'f1', name: EVIL, amount: EVIL, date: EVIL, count: EVIL, every: EVIL }],
+    ccplans: [{ id: 'p1', name: EVIL, amount: EVIL, date: k + '-05', left: 5 }],
+    card: [{ id: 'k1', name: EVIL, amount: EVIL, date: EVIL, left: EVIL, kind: EVIL }],
+    recurring: [{ id: 'r1', name: EVIL + ' card', amount: 30, day: 5 }],
+    oneoff: [{ id: 'o1', name: EVIL, amount: EVIL, date: EVIL }],
+    ccBalances: [{ id: 'c1', name: EVIL, apr: 20, payment: 50, dueDay: 5, balanceMonths: { [k]: 500 } }],
+  });
+  for (const open of [false, true]) {
+    if (open) a.showAll();
+    a.renderSections();
+    for (const id of ['sections', 'cardSections']) {
+      const out = a.drawn(id);
+      assert.ok(out.length > 200, id + ' drawn');
+      assert.ok(!out.includes('<xss-probe'), id + ': injected tag');
+      assert.ok(!out.includes('data-probe="') && !out.includes("data-probe='"), id + ': broke out of an attribute');
+    }
+    assert.ok(a.drawn('sections').includes('May be counted twice'), 'the counted-twice note is shown');
   }
 });
 
