@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -371,33 +371,47 @@ test('running balance: paychecks in, bills out', () => {
   assert.equal(rb.at(t + 3), 1000 - 250 + paydays * a.paycheckFor(a.curIdx()));
 });
 
-// Made-up pay dates, in 2043 so the test never depends on today's date.
-test('exact paydays replace the every-two-weeks schedule only in the months they cover', () => {
-  const a = loadApp();
-  // Every two weeks from Fri 2043-01-02 would give Apr 10/24, May 8/22, Jun 5/19, Jul 3/17/31.
-  a.use(base({ payAnchor: '2043-01-02', payDates: ['2043-05-08', '2043-05-21', '2043-06-05', '2043-06-19'] }));
-  assert.deepEqual([...a.paydaysIn(a.mi(2043, 3))], [10, 24]);     // April: before the list
-  assert.deepEqual([...a.paydaysIn(a.mi(2043, 4))], [8, 21]);      // May: only the list (21st moved a day early)
-  assert.deepEqual([...a.paydaysIn(a.mi(2043, 5))], [5, 19]);      // June: only the list
-  assert.deepEqual([...a.paydaysIn(a.mi(2043, 6))], [3, 17, 31]); // July: after the list
-  // Each check covers the days up to the next payday, even when that is not 14 days later.
-  const p = a.paycheckPeriods(a.mi(2043, 4));
-  assert.equal(p[0].end - p[0].start, 13);
-  assert.equal(p[1].end - p[1].start, 15);
-  // Clearing the list goes back to every two weeks.
-  a.S.payDates = [];
-  assert.deepEqual([...a.paydaysIn(a.mi(2043, 4))], [8, 22]);
+// Built-in paydays. Future years only, so the tests never depend on today's date.
+test('paydays are every other Friday on the built-in cycle', () => {
+  const a = loadApp(); a.use(base({}));
+  const days = [];
+  for (let v = a.mi(2045, 0); v <= a.mi(2045, 11); v++) { const { y, m } = { y: Math.floor(v / 12), m: v % 12 }; a.paydaysIn(v).forEach(d => days.push(Date.UTC(y, m, d) / 86400000)); }
+  assert.equal(days.length, 26);
+  // 2045 has no payday on a bank holiday, so every one is a Friday, 14 days apart
+  assert.ok(days.every(n => new Date(n * 86400000).getUTCDay() === 5));
+  assert.ok(days.slice(1).every((n, i) => n - days[i] === 14));
 });
 
-test('pay dates are read from pasted text and only real dates are kept', () => {
-  const a = loadApp();
-  const s = a.use(base({ payDates: ['1/8/2043', '2043-01-22', '2043-01-22', '2043-02-30', '13/1/2043', '2/5/43', 'junk', 5, '<b>'] }));
-  assert.equal(JSON.stringify(s.payDates), JSON.stringify(['2043-01-08', '2043-01-22', '2043-02-05']));
-  assert.equal(JSON.stringify(a.use(base({ payDates: 'not a list' })).payDates), '[]');
-  assert.equal(JSON.stringify(a.use(base({})).payDates), '[]');
+test('a payday on a bank holiday is paid the business day before', () => {
+  const a = loadApp(); a.use(base({}));
+  assert.deepEqual([...a.paydaysIn(a.mi(2042, 6))], [3, 18]);      // Fri Jul 4 paid Thu Jul 3
+  assert.deepEqual([...a.paydaysIn(a.mi(2043, 5))], [5, 18]);      // Fri Jun 19 paid Thu Jun 18
+  assert.deepEqual([...a.paydaysIn(a.mi(2043, 11))], [4, 18, 31]); // Fri Jan 1 2044 paid Thu Dec 31
+  assert.deepEqual([...a.paydaysIn(a.mi(2044, 0))], [15, 29]);
+  // the check paid early covers the days up to the next payday
+  const p = a.paycheckPeriods(a.mi(2043, 11));
+  assert.equal(p[1].end - p[1].start, 13);
+  assert.equal(p[2].end - p[2].start, 15);
 });
 
-// Goals. Made-up amounts; months are counted from today so the tests never go stale.
+test('bank holidays: fixed dates, Monday holidays, Thanksgiving, and Sunday holidays moved to Monday', () => {
+  const a = loadApp(); a.use(base({}));
+  const h = iso => a.isBankHoliday(a.isoDayNum(iso));
+  for (const d of ['2044-01-01', '2043-06-19', '2042-07-04', '2043-11-26', '2043-05-25', '2044-12-26', '2045-01-16', '2045-09-04'])
+    assert.ok(h(d), d + ' is a bank holiday');
+  for (const d of ['2044-12-25', '2045-11-10', '2043-11-27', '2043-05-18'])
+    assert.ok(!h(d), d + ' is not');                                 // Sun Dec 25 is moved to Mon; Sat Nov 11 is not moved to Fri
+});
+
+test('older pay settings in saved data are dropped and change nothing', () => {
+  const a = loadApp();
+  a.use(base({}));
+  const before = [...a.paydaysIn(a.mi(2045, 2))];
+  const s = a.use(base({ payAnchor: '2045-03-02', payDates: ['2045-03-05', '2045-03-12'], payEvery: 7 }));
+  assert.equal(s.payAnchor, undefined); assert.equal(s.payDates, undefined); assert.equal(s.payEvery, undefined);
+  assert.deepEqual([...a.paydaysIn(a.mi(2045, 2))], before);
+});
+
 test('a card goal is on track when planned payments finish it in time, and says what finishes it if not', () => {
   const a = loadApp(); const cur = a.curIdx();
   a.use(base({ ccBalances: [{ id: 'c', name: 'Card C', apr: 0, payment: 100, balanceMonths: { [a.ymKey(cur)]: 1000 } }],

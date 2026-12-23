@@ -441,15 +441,11 @@
       <h2>Pay &amp; income</h2>
       <div class="formrow">
         <label title="Your net pay per paycheck">Paycheck $<input id="paycheck" class="mono" type="number" inputmode="decimal" placeholder="0"></label>
-        <label title="Any known payday — paydays repeat every 2 weeks from this date">A recent payday<input id="payAnchor" type="date"></label>
       </div>
       <div class="formrow">
         <label><span id="incOvLbl">Take-home</span><span style="display:flex;gap:6px;align-items:center"><input id="incOverride" class="mono" type="number" inputmode="decimal" placeholder="default" title="This month's actual take-home"><button class="incov-clear" id="incOvClear" title="Clear this month's take-home">✕</button></span></label>
       </div>
-      <div class="formrow stack" style="margin-top:12px">
-        <label title="Paste the pay dates from your employer's pay calendar">Exact paydays (optional)<textarea id="payDates" class="mono" rows="3" spellcheck="false" placeholder="e.g. 2027-01-08, 2027-01-22, 2027-02-05 …" style="width:100%;resize:vertical"></textarea></label>
-      </div>
-      <p class="note-block" id="payDatesNote"></p>
+      <p class="note-block" id="payNext"></p>
       <p class="note-block" id="incMonthly"></p>
       <p class="note-block" id="incCarry"></p>
     </div>
