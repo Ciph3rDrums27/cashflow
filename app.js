@@ -72,7 +72,7 @@ const META={affirm:{lab:'Installment',col:'var(--affirm)'},payin4:{lab:'Pay in 4
 function ord(n){const s=['th','st','nd','rd'],v=n%100;return n+(s[(v-20)%10]||s[v]||s[0]);}
 // The tab currently showing, and the list of tabs.
 let view='home';
-const VIEWS=['home','calendar','bills','cards','settings'];
+const VIEWS=['home','calendar','bills','cards','goals','settings'];
 
 // Sample data shown the first time the app is opened, before you enter your own.
 const SEED={
@@ -663,10 +663,11 @@ function cashOut(vi){return sectionSum('recurring',vi)+sectionSum('affirm',vi)+s
 function render(){
   renderHeader();
   renderIncomeBox();
-  if(view==='home'){renderHome();renderGoals();renderCards();renderProjection();renderDonut();}
+  if(view==='home'){renderHome();renderCards();renderProjection();renderDonut();}
   else if(view==='bills')renderSections();
   else if(view==='cards'){renderCardBalances();}
   else if(view==='calendar')renderCalendar();
+  else if(view==='goals')renderGoals();
   else renderSettings();
 }
 // Fills in the Pay & income boxes in Settings for the month being viewed.
@@ -1024,7 +1025,7 @@ function renderHome(){
 }
 
 // ========== GOALS ==========
-// Your goals, in your order, on Home. Two kinds:
+// Your goals, in your order, on the Goals tab. Two kinds:
 //   card - pay a card off by a month with its monthly payments. Its payments are already in
 //          your plan, so it runs alongside everything else. If the plan finishes late, it says
 //          how much more per paycheck finishes it on time.
@@ -1094,7 +1095,7 @@ function goalPlan(){
 // Month index to "Mar 2027".
 function monLabel(v){const {y,m}=idxToYM(v);return MON[m]+' '+y;}
 function byLabel(by){return by?monLabel(monthStartIdx(by)):'';}
-// The Goals panel on Home.
+// The Goals tab.
 function renderGoals(){
   const el=document.getElementById('goals');if(!el)return;
   if(goalsEditing){el.innerHTML=goalsEditHTML();return;}

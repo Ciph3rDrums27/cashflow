@@ -255,6 +255,7 @@
     .icon-btn{min-width:40px;min-height:40px;font-size:16px}
     .viewsw{margin-bottom:14px}
     .viewsw button{padding:10px 12px;font-size:14px}
+    .viewsw button{flex:1 1 auto;justify-content:center;padding:10px 6px}
     .cards{grid-template-columns:1fr 1fr;gap:8px}
     .card{padding:12px}
     .card .big{font-size:19px}
@@ -331,12 +332,12 @@
     <button data-view="calendar" data-click="setView('calendar')">Calendar</button>
     <button data-view="bills" data-click="setView('bills')">Bills</button>
     <button data-view="cards" data-click="setView('cards')">Cards</button>
+    <button data-view="goals" data-click="setView('goals')">Goals</button>
     <button data-view="settings" data-click="setView('settings')">Settings</button>
   </nav>
 
   <div id="homeView" class="view active">
     <div class="panel hero" id="home"></div>
-    <div class="panel" id="goals"></div>
     <div class="cards" id="cards"></div>
     <div class="charts">
       <div class="panel">
@@ -418,6 +419,8 @@
       <div class="anytime" id="anytime"></div>
     </div>
   </div>
+
+  <div id="goalsView" class="view"><div class="panel" id="goals"></div></div>
 
   <div id="settingsView" class="view">
     <div class="panel">
