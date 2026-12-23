@@ -469,7 +469,21 @@ test('a bill with the same name as a card is flagged as possibly counted twice',
     oneoff: [{ id: 'o1', name: 'DISCOVER CARD', amount: 200, date: '2043-05-01' }],
   }));
   const d = a.dupBills().map(x => x.it.id + '>' + x.c.id);
-  assert.equal(JSON.stringify(d), JSON.stringify(['r1>c1', 'r3>c2', 'o1>c1']));   // not Apple Music, not a paused bill
+  assert.equal(JSON.stringify(d), JSON.stringify(['r1>c1', 'r3>c2']));   // not Apple Music, not a paused bill, not a one-time payment in another month
+});
+
+test('a bill that ended or has not started yet is not flagged as counted twice', () => {
+  const a = loadApp(); const cur = a.curIdx();
+  a.use(base({
+    ccBalances: [{ id: 'c1', name: 'Discover', apr: 20, payment: 50 }],
+    recurring: [
+      { id: 'gone', name: 'Discover card', amount: 60, day: 16, end: a.ymKey(cur - 1) },   // deleted "this month and every month after"
+      { id: 'later', name: 'Discover card', amount: 60, day: 16, start: a.ymKey(cur + 2) },
+    ],
+  }));
+  assert.equal(a.dupBills().length, 0);
+  a.view(cur + 2);
+  assert.equal(JSON.stringify(a.dupBills().map(x => x.it.id)), JSON.stringify(['later']));   // counts in that month, so it is flagged there
 });
 
 test('imported data with unsafe ids or odd values is cleaned up', () => {
