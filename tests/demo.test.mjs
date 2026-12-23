@@ -8,7 +8,7 @@ import vm from 'node:vm';
 function loadApp(search) {
   let js = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={DEMO,demoSeed,store,KEY,normalize,curIdx,ymKey,SECTKEYS,evalItem,cashOut,balanceFor,cardPaymentTotal,payoffPlan,runningBalance,
+  js += `\nglobalThis.app={DEMO,demoSeed,paydaysIn,store,KEY,normalize,curIdx,ymKey,SECTKEYS,evalItem,cashOut,balanceFor,cardPaymentTotal,payoffPlan,runningBalance,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S}};`;
   // A localStorage that records every touch, holding "real" data the demo must never see.
   const ls = new Map([['cashflow:v3', '{"paycheck":1}']]);
@@ -73,5 +73,7 @@ test('demo dates follow today, so the demo never looks stale', () => {
   const key = app.ymKey(app.curIdx());
   assert.ok(S.ccBalances.every(c => c.balanceMonths[key] > 0));
   assert.ok(S.checking.date.startsWith(key));
-  assert.ok(new Date(S.payAnchor + 'T00:00:00Z').getUTCDay() === 5); // a Friday
+  const [y, m] = key.split('-').map(Number);
+  const pays = [...app.paydaysIn(app.curIdx())];
+  assert.ok(pays.length >= 2 && pays.every(d => { const wd = new Date(Date.UTC(y, m - 1, d)).getUTCDay(); return wd >= 1 && wd <= 5; })); // weekdays
 });
