@@ -1536,12 +1536,15 @@ function groupHTML(title,color,sects,empty,note){
 const DUP_STOP=new Set(['card','cards','credit','payment','payments','pmt','bill','autopay','monthly','the']);
 function nameKey(n){return String(n).toLowerCase().replace(/\(.*?\)/g,' ').split(/[^a-z0-9]+/).filter(w=>w&&!DUP_STOP.has(w)).sort().join(' ');}
 // Bills that look like a card on the Cards tab: the card's payment is already counted there,
-// so the bill would count it a second time. [{it, c}]
+// so the bill would count it a second time. Only bills that count in the month being viewed:
+// a bill that ended (deleted "from this month on"), hasn't started, or is skipped is left out.
+// [{it, c}]
 function dupBills(){
   const cards=(S.ccBalances||[]).map(c=>({c,k:nameKey(c.name)})).filter(x=>x.k);
   const out=[];
   ['recurring','affirm','payin4','oneoff'].forEach(sect=>(S[sect]||[]).forEach(it=>{
-    if(it.on===false)return;
+    const ev=evalItem(it,sect,selIdx);
+    if(ev.status!=='on'||!(ev.amt>0))return;
     const k=nameKey(it.name),hit=k&&cards.find(x=>x.k===k);
     if(hit)out.push({sect,it,c:hit.c});
   }));
