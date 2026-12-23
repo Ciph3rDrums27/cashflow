@@ -138,6 +138,12 @@ test('ids from a backup are replaced unless they are plain letters, digits, _ or
   assert.match(S.ccBalances[0].id, /^[A-Za-z0-9_-]{1,40}$/);
 });
 
+test('pay dates from a backup are only ever plain YYYY-MM-DD dates', () => {
+  const a = loadApp();
+  const S = a.use({ payDates: [EVIL, '2043-01-08', '2043-01-08<xss-probe>', { toString: () => EVIL }] });
+  assert.equal(JSON.stringify(S.payDates), JSON.stringify(['2043-01-08']));
+});
+
 test('merchant names that match built-in property names are not treated as remembered', () => {
   const a = loadApp();
   a.use({ recurring: [{ id: 'g', name: 'Groceries', amount: 100, day: null, variable: true }] });

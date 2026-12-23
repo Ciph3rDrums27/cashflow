@@ -371,6 +371,32 @@ test('running balance: paychecks in, bills out', () => {
   assert.equal(rb.at(t + 3), 1000 - 250 + paydays * a.paycheckFor(a.curIdx()));
 });
 
+// Made-up pay dates, in 2043 so the test never depends on today's date.
+test('exact paydays replace the every-two-weeks schedule only in the months they cover', () => {
+  const a = loadApp();
+  // Every two weeks from Fri 2043-01-02 would give Apr 10/24, May 8/22, Jun 5/19, Jul 3/17/31.
+  a.use(base({ payAnchor: '2043-01-02', payDates: ['2043-05-08', '2043-05-21', '2043-06-05', '2043-06-19'] }));
+  assert.deepEqual([...a.paydaysIn(a.mi(2043, 3))], [10, 24]);     // April: before the list
+  assert.deepEqual([...a.paydaysIn(a.mi(2043, 4))], [8, 21]);      // May: only the list (21st moved a day early)
+  assert.deepEqual([...a.paydaysIn(a.mi(2043, 5))], [5, 19]);      // June: only the list
+  assert.deepEqual([...a.paydaysIn(a.mi(2043, 6))], [3, 17, 31]); // July: after the list
+  // Each check covers the days up to the next payday, even when that is not 14 days later.
+  const p = a.paycheckPeriods(a.mi(2043, 4));
+  assert.equal(p[0].end - p[0].start, 13);
+  assert.equal(p[1].end - p[1].start, 15);
+  // Clearing the list goes back to every two weeks.
+  a.S.payDates = [];
+  assert.deepEqual([...a.paydaysIn(a.mi(2043, 4))], [8, 22]);
+});
+
+test('pay dates are read from pasted text and only real dates are kept', () => {
+  const a = loadApp();
+  const s = a.use(base({ payDates: ['1/8/2043', '2043-01-22', '2043-01-22', '2043-02-30', '13/1/2043', '2/5/43', 'junk', 5, '<b>'] }));
+  assert.equal(JSON.stringify(s.payDates), JSON.stringify(['2043-01-08', '2043-01-22', '2043-02-05']));
+  assert.equal(JSON.stringify(a.use(base({ payDates: 'not a list' })).payDates), '[]');
+  assert.equal(JSON.stringify(a.use(base({})).payDates), '[]');
+});
+
 test('imported data with unsafe ids or odd values is cleaned up', () => {
   const a = loadApp();
   const s = a.use(base({ recurring: [{ id: "x');alert(1);('", name: 5, amount: 1, day: 1 }], card: [{ id: 'k', name: 'K', amount: 1, date: 20260101 }] }));

@@ -203,8 +203,24 @@ function dayNum(y,m,d){return Math.round(Date.UTC(y,m,d)/DAYMS);}
 function payAnchorNum(){const p=String(S.payAnchor||DEFAULT_PAY_ANCHOR).split('-').map(Number);return dayNum(p[0],(p[1]||1)-1,p[2]||1);}
 // Days between paydays (14 unless changed).
 function payEvery(){return Math.max(1,Number(S.payEvery)||14);}
-// True if that date is a payday: a whole number of pay periods away from the known payday.
-function isPayday(y,m,d){const e=payEvery();return (((dayNum(y,m,d)-payAnchorNum())%e)+e)%e===0;}
+// Exact paydays you pasted in Settings (e.g. your employer's list for a year). The months
+// from the first one to the last one use only these dates; other months repeat every
+// payEvery days from the known payday.
+function payDatesCover(y,m){const p=S.payDates||[];if(!p.length)return false;const k=y+'-'+String(m+1).padStart(2,'0');return k>=p[0].slice(0,7)&&k<=p[p.length-1].slice(0,7);}
+// True if that date is a payday: on the exact list in the months it covers, otherwise a whole
+// number of pay periods away from the known payday.
+function isPayday(y,m,d){
+  if(payDatesCover(y,m))return S.payDates.includes(y+'-'+String(m+1).padStart(2,'0')+'-'+String(d).padStart(2,'0'));
+  const e=payEvery();return (((dayNum(y,m,d)-payAnchorNum())%e)+e)%e===0;
+}
+// Reads pay dates out of pasted text: 2027-01-08 or 1/8/2027 (or 1/8/27), separated by
+// anything. Returns real calendar dates only, sorted, without repeats, at most 400.
+function parsePayDates(txt){
+  const out=new Set(),add=(y,m,d)=>{const t=new Date(Date.UTC(y,m-1,d));if(y>=2000&&y<=2100&&t.getUTCMonth()===m-1&&t.getUTCDate()===d)out.add(t.toISOString().slice(0,10));};
+  String(txt==null?'':txt).replace(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b|\b(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/g,(x,a,b,c,mo,dd,yy)=>{
+    if(a)add(+a,+b,+c);else add(yy.length===2?2000+Number(yy):+yy,+mo,+dd);return x;});
+  return [...out].sort().slice(0,400);
+}
 // How many days that month has.
 function daysInMonth(vi){const {y,m}=idxToYM(vi);return new Date(Date.UTC(y,m+1,0)).getUTCDate();}
 // The days of that month that are paydays, e.g. [13, 27].
@@ -309,6 +325,7 @@ function normalize(s){
   s.paycheck=Number(s.paycheck)||0;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s.payAnchor||'')))s.payAnchor=DEFAULT_PAY_ANCHOR;
   s.payEvery=Math.max(1,Number(s.payEvery)||14);
+  s.payDates=parsePayDates(Array.isArray(s.payDates)?s.payDates.filter(v=>typeof v==='string').join(' '):'');
   if(!s.incomeMonths||typeof s.incomeMonths!=='object')s.incomeMonths={};
   const safeId=v=>/^[A-Za-z0-9_-]{1,40}$/.test(String(v==null?'':v));
   SECTKEYS.forEach(k=>{if(!Array.isArray(s[k]))s[k]=[];s[k]=s[k].filter(it=>it&&typeof it==='object');s[k].forEach(it=>{
@@ -647,6 +664,12 @@ function renderIncomeBox(){
   if(document.activeElement!==payEl)payEl.value=S.paycheck||'';
   const anchorEl=document.getElementById('payAnchor');
   if(document.activeElement!==anchorEl)anchorEl.value=S.payAnchor||DEFAULT_PAY_ANCHOR;
+  const pdEl=document.getElementById('payDates'),pd=S.payDates||[];
+  if(document.activeElement!==pdEl)pdEl.value=pd.join(', ');
+  const ml=k=>MON[Number(k.slice(5,7))-1]+' '+k.slice(0,4);
+  document.getElementById('payDatesNote').textContent=pd.length
+    ?`${pd.length} payday${pd.length===1?'':'s'} entered. ${ml(pd[0])} to ${ml(pd[pd.length-1])} use only these dates; other months repeat every 2 weeks from the payday above. Clear the box to stop using them.`
+    :'Paste the pay dates from your pay calendar (just the pay date column, e.g. 2027-01-08 or 1/8/2027). The months they cover use only those dates, so holiday changes come out right.';
   document.getElementById('incMonthly').textContent=`${MONL[m]}: ${n} payday${n===1?'':'s'} · ${fmt0(incomeFor(selIdx))}${has?' (entered)':' (estimated)'}. Use the month arrows at the top to enter other months.`;
   document.getElementById('incCarry').textContent=Object.keys(S.incomeMonths||{}).length
     ?`Months you haven't entered use ${fmt(per)} per paycheck, carried from your latest entered month.`
@@ -765,7 +788,7 @@ function calItems(vi){
   return out;
 }
 // Each paycheck covers the bills due from that payday until the next one. That
-// window runs 14 days, so the last check of a month covers early next-month bills
+// window usually runs 14 days, so the last check of a month covers early next-month bills
 // (e.g. the Sep 18 check pays Oct 1 rent) — hence pooling two months of items.
 function paycheckPeriods(vi){
   const {y,m}=idxToYM(vi),e=payEvery(),amt=paycheckFor(vi);
@@ -775,7 +798,7 @@ function paycheckPeriods(vi){
     calItems(v).forEach(i=>{if(i.day!=null)pool.push({sect:i.sect,id:i.id,name:i.name,amount:i.amount,est:i.est,dueTag:i.dueTag,day:i.day,vi:v,n:dayNum(ym.y,ym.m,i.day)});});
   });
   return paydaysIn(vi).map(d=>{
-    const start=dayNum(y,m,d),end=start+e;
+    const start=dayNum(y,m,d),end=nextPayday(start)||start+e;
     const items=pool.filter(i=>i.n>=start&&i.n<end).sort((a,b)=>a.n-b.n||b.amount-a.amount);
     const total=items.reduce((s,i)=>s+i.amount,0);
     return {day:d,vi,start,end,items,total,left:amt-total};
@@ -1916,6 +1939,7 @@ window.delBill=(sect,id,how)=>{
 // its clear button), checking balance and its date. Typing saves after a short pause.
 let inT;document.getElementById('paycheck').oninput=e=>{S.paycheck=Number(e.target.value)||0;clearTimeout(inT);inT=setTimeout(()=>{save();render();},400);};
 document.getElementById('payAnchor').onchange=e=>{const v=e.target.value;if(/^\d{4}-\d{2}-\d{2}$/.test(v)){S.payAnchor=v;save();render();}else{e.target.value=S.payAnchor||DEFAULT_PAY_ANCHOR;}};
+document.getElementById('payDates').onchange=e=>{S.payDates=parsePayDates(e.target.value);save();render();e.target.value=S.payDates.join(', ');};
 let inOvT;document.getElementById('incOverride').oninput=e=>{
   const key=ymKey(selIdx),v=e.target.value;
   if(!S.incomeMonths)S.incomeMonths={};
