@@ -31,6 +31,7 @@
 //   payoffStrategy - which card to pay first (avalanche or snowball)
 //   checking      - checking balance and the date you entered it
 //   merchantMap, imported - what the statement import remembers
+//   version       - which version of this layout the data follows (DATA_VERSION)
 //   goals         - your goals, in your order: [{id, kind:'card'|'save', name, cardId,
 //                   amount, saved, by:'YYYY-MM'}] (see the GOALS block)
 //   lastExport    - date of your last backup
@@ -320,6 +321,14 @@ function dateVal(id,refVi){
 }
 
 // ========== LOADING AND CLEANING YOUR DATA ==========
+// The version of the saved data's layout, written into every save and backup. Data without
+// one is from before versions (0); normalize() upgrades older data as it always has. When a
+// change needs a one-time conversion, raise this number and add the step to normalize():
+//   if(v<2){ ...convert... }
+// Data from a newer version than this page is never written over (see load and the import).
+const DATA_VERSION=1;
+// The version a saved copy or backup says it follows: a whole number, else 0.
+function dataVersion(o){const v=o&&o.version;return Number.isInteger(v)&&v>0?v:0;}
 // Makes saved or imported data safe to use: fills in anything missing, turns text into numbers
 // where numbers are expected, replaces unsafe ids, and upgrades older formats. Everything
 // loaded or imported passes through here first.
@@ -401,6 +410,7 @@ function normalize(s){
   }));
   if(!s.imported||typeof s.imported!=='object')s.imported={};
   if(s.lastExport!=null&&!/^\d{4}-\d{2}-\d{2}$/.test(String(s.lastExport)))delete s.lastExport;
+  s.version=DATA_VERSION;
   return s;
 }
 // Upgrades data saved by an older version of the app.
@@ -435,6 +445,9 @@ const store={
 
 // A message to show after loading, if the saved data couldn't be read.
 let LOAD_NOTE='';
+// True when the saved data came from a newer version of the app than this page (an old copy
+// kept for offline use, say). Nothing is saved then, so the newer data is never written over.
+let READ_ONLY=false;
 // Runs once when the page opens: reads your saved data (or the older format, or the sample
 // data), cleans it, saves it back, and draws the tab you were last on.
 async function load(){
@@ -447,6 +460,10 @@ async function load(){
     const ck=KEY+':unreadable:'+Date.now();
     try{await store.set(ck,raw);}catch(e){}
     LOAD_NOTE=`Your saved data couldn't be read, so the app started with sample data. The unreadable copy was kept in this browser (storage key <code>${esc(ck)}</code>). Import your latest backup from Settings.`;
+  }
+  if(S&&typeof S==='object'&&dataVersion(S)>DATA_VERSION){
+    READ_ONLY=true;
+    LOAD_NOTE='Your data was saved by a newer version of this app, and this page is an older copy. To keep your data safe, nothing you change here will be saved. Reload the page to get the newest version.';
   }
   if(!S){
     let old=null;
@@ -538,6 +555,7 @@ function cardPaymentTotal(vi){return (S.ccBalances||[]).reduce((s,c)=>s+cardCash
 // Saves S to the browser and shows a warning banner if it can't. "silent" skips the brief
 // "saved" flash.
 async function save(silent){
+  if(READ_ONLY){showBanner('Not saved: your data was saved by a newer version of this app. Reload the page to get the newest version, then make the change again.','warn');return;}
   try{
     const r=await store.set(KEY,JSON.stringify(S));
     if(r==null){showBanner("This browser isn't keeping your data (private browsing or site data turned off). Export a backup from Settings before you close the page.",'warn');return;}
@@ -2223,6 +2241,14 @@ function tooBig(f){
 const PREV_KEY=KEY+':before-import';
 // A backup file that has been read but not yet confirmed.
 let IMPORT_PENDING=null;
+// Why a file can't be imported: 'notBackup' if it isn't a cashflow backup, 'newer' if a newer
+// version of the app saved it (this page could lose what it doesn't know), else ''.
+function backupProblem(obj){
+  const known=['recurring','affirm','payin4','ccplans','oneoff','card','ccBalances'];
+  if(!obj||typeof obj!=='object'||Array.isArray(obj)||!known.some(k=>Array.isArray(obj[k])))return 'notBackup';
+  if(dataVersion(obj)>DATA_VERSION)return 'newer';
+  return '';
+}
 // One line describing how much is in a set of data, for the import preview.
 function dataSummary(o){const n=k=>Array.isArray(o[k])?o[k].length:0;return `${n('recurring')} recurring bills · ${n('affirm')+n('ccplans')+n('payin4')} installment plans · ${n('oneoff')} one-time payments · ${n('card')} card charges · ${n('ccBalances')} cards`;}
 // A backup file was chosen: check that it looks like a cashflow backup, then show a preview
@@ -2233,9 +2259,11 @@ document.getElementById('importFile').onchange=e=>{
   const rd=new FileReader();
   rd.onload=()=>{
     let obj=null;try{obj=JSON.parse(rd.result);}catch(err){}
-    const known=['recurring','affirm','payin4','ccplans','oneoff','card','ccBalances'];
-    if(!obj||typeof obj!=='object'||Array.isArray(obj)||!known.some(k=>Array.isArray(obj[k]))){
-      showModal(`<h2>That file can't be imported</h2><p class="ph">${esc(f.name)} isn't a cashflow backup, so nothing was changed.</p><div class="imp-foot"><span></span><button class="btn" data-click="closeModal()">OK</button></div>`);
+    const why=backupProblem(obj);
+    if(why){
+      showModal(`<h2>That file can't be imported</h2><p class="ph">${esc(f.name)} ${why==='newer'
+        ?`was saved by a newer version of this app (version ${dataVersion(obj)}; this page is version ${DATA_VERSION}). Reload the page to get the newest version, then import it again.`
+        :"isn't a cashflow backup."} Nothing was changed.</p><div class="imp-foot"><span></span><button class="btn" data-click="closeModal()">OK</button></div>`);
       return;
     }
     IMPORT_PENDING=obj;
@@ -2259,6 +2287,7 @@ window.confirmImport=async()=>{
 window.restorePrev=async()=>{
   let p=null;try{const r=await store.get(PREV_KEY);p=r&&r.value?JSON.parse(r.value):null;}catch(e){}
   if(!p||!p.data)return;
+  if(dataVersion(p.data)>DATA_VERSION){showBanner('That copy was saved by a newer version of this app. Reload the page to get the newest version, then undo again.','warn');return;}
   const cur=JSON.stringify({at:todayISO(),data:S});
   S=normalize(p.data);payoffStrategy=S.payoffStrategy;
   try{await store.set(PREV_KEY,cur);}catch(e){}

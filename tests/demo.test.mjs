@@ -5,13 +5,13 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 
-function loadApp(search) {
+function loadApp(search, saved) {
   let js = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={DEMO,demoSeed,store,KEY,normalize,curIdx,ymKey,SECTKEYS,evalItem,cashOut,balanceFor,cardPaymentTotal,payoffPlan,runningBalance,
+  js += `\nglobalThis.app={load,save,DEMO,demoSeed,store,KEY,normalize,curIdx,ymKey,SECTKEYS,evalItem,cashOut,balanceFor,cardPaymentTotal,payoffPlan,runningBalance,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S}};`;
   // A localStorage that records every touch, holding "real" data the demo must never see.
-  const ls = new Map([['cashflow:v3', '{"paycheck":1}']]);
+  const ls = new Map([['cashflow:v3', saved || '{"paycheck":1}']]);
   const touched = [];
   const localStorage = {
     getItem(k) { touched.push(['get', k]); return ls.has(k) ? ls.get(k) : null; },
@@ -74,4 +74,16 @@ test('demo dates follow today, so the demo never looks stale', () => {
   assert.ok(S.ccBalances.every(c => c.balanceMonths[key] > 0));
   assert.ok(S.checking.date.startsWith(key));
   assert.ok(new Date(S.payAnchor + 'T00:00:00Z').getUTCDay() === 5); // a Friday
+});
+
+test('data saved by a newer version of the app is never written over by an older page', async () => {
+  const newer = JSON.stringify({ version: 99, paycheck: 1, recurring: [], somethingNew: { kept: true } });
+  const { app, ls } = loadApp('', newer);
+  try { await app.load(); } catch (e) { /* drawing the page is not available in tests */ }
+  try { await app.save(); } catch (e) {}
+  assert.equal(ls.get('cashflow:v3'), newer);
+  // control: the same steps do save data from an older version (now marked version 1)
+  const older = loadApp('', JSON.stringify({ paycheck: 1, recurring: [] }));
+  try { await older.app.load(); } catch (e) {}
+  assert.equal(JSON.parse(older.ls.get('cashflow:v3')).version, 1);
 });

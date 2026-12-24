@@ -9,7 +9,7 @@ import vm from 'node:vm';
 function loadApp() {
   let js = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={parseChaseCSV,impCommit(){window.impCommit();},setIMP(v){IMP=v;},logPurchase,discChange,discEarlier,discRows,runningBalance,upcomingBills,calItems,curIdx,ymKey,todayNum,todayISO,
+  js += `\nglobalThis.app={parseChaseCSV,backupProblem,normalize,DATA_VERSION,impCommit(){window.impCommit();},setIMP(v){IMP=v;},logPurchase,discChange,discEarlier,discRows,runningBalance,upcomingBills,calItems,curIdx,ymKey,todayNum,todayISO,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S}};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
@@ -131,4 +131,23 @@ DEBIT,11/05/2026,New Place,-10.00,DEBIT_CARD,,,`);
   const again = a.parseChaseCSV(`${HEAD}
 DEBIT,11/03/2026,Wing Place,-40.00,DEBIT_CARD,,,`);
   assert.ok(!again.txns[0].fill && !again.txns[0].sel);
+});
+
+// ----- Backup version -----
+test('every save and backup carries the data version; older or odd versions are upgraded', () => {
+  const a = loadApp();
+  assert.equal(a.DATA_VERSION, 1);
+  assert.equal(a.use(budgets()).version, 1);                         // from before versions
+  for (const v of ['<b>', 1.5, -3, null]) assert.equal(a.normalize({ ...budgets(), version: v }).version, 1);
+});
+
+test('a backup from a newer version of the app is refused; anything else that is a backup is accepted', () => {
+  const a = loadApp();
+  assert.equal(a.backupProblem(null), 'notBackup');
+  assert.equal(a.backupProblem([1, 2]), 'notBackup');
+  assert.equal(a.backupProblem({ hello: 1 }), 'notBackup');
+  assert.equal(a.backupProblem({ recurring: [] }), '');
+  assert.equal(a.backupProblem({ recurring: [], version: 1 }), '');
+  assert.equal(a.backupProblem({ recurring: [], version: 2 }), 'newer');
+  assert.equal(a.backupProblem({ recurring: [], version: '9' }), '');  // not a whole number: treated as old
 });
