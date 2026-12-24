@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,isPayday,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -367,7 +367,8 @@ test('running balance: paychecks in, bills out', () => {
   const d = new Date((t + 3) * 86400000);
   a.S.oneoff.push({ id: 'o', name: 'Thing', amount: 250, date: d.toISOString().slice(0, 10), on: true });
   const rb = a.runningBalance(t + 3);
-  const paydays = [1, 2, 3].filter(k => { const x = new Date((t + k) * 86400000); return (((Math.round(Date.UTC(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate()) / 86400000) - Math.round(Date.UTC(2026, 8, 4) / 86400000)) % 14) + 14) % 14 === 0; }).length;
+  // which of the next three days are paydays: asked of the app (its payday rules have their own tests)
+  const paydays = [1, 2, 3].filter(k => { const x = new Date((t + k) * 86400000); return a.isPayday(x.getUTCFullYear(), x.getUTCMonth(), x.getUTCDate()); }).length;
   assert.equal(rb.at(t + 3), 1000 - 250 + paydays * a.paycheckFor(a.curIdx()));
 });
 
