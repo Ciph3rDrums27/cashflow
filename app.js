@@ -19,7 +19,7 @@
 //     CHARGES and card plans add to a card balance instead.
 //
 // What S holds:
-//   paycheck, payAnchor, payEvery - pay amount, a known payday, days between paydays
+//   paycheck      - pay amount per paycheck (paydays are built in: see "Pay schedule")
 //   incomeMonths  - take-home you typed for specific months
 //   recurring     - monthly bills and everyday budgets (Groceries, Gas)
 //   affirm        - installment loans
@@ -77,7 +77,7 @@ const VIEWS=['home','calendar','bills','cards','goals','settings'];
 
 // Sample data shown the first time the app is opened, before you enter your own.
 const SEED={
-  paycheck:2769.23, payAnchor:'2026-09-04', payEvery:14,
+  paycheck:2769.23,
   affirm:[
     {name:'Example installment A', amount:45.00, date:'2026-06-05', left:6},
     {name:'Example installment B', amount:30.00, date:'2026-06-15', left:3},
@@ -125,11 +125,8 @@ function demoSeed(){
   const iso=(y,m,d)=>new Date(Date.UTC(y,m,Math.min(d,new Date(Date.UTC(y,m+1,0)).getUTCDate()))).toISOString().slice(0,10);
   const at=(mo,d)=>iso(Y,M+mo,d);                 // a date mo months from now, on day d
   const ym=mo=>{const t=new Date(Date.UTC(Y,M+mo,1));return t.getUTCFullYear()+'-'+String(t.getUTCMonth()+1).padStart(2,'0');};
-  // Payday: the most recent Friday, every two weeks.
-  const t=new Date(Date.UTC(Y,M,now.getDate())); t.setUTCDate(t.getUTCDate()-((t.getUTCDay()+2)%7));
-  const payAnchor=t.toISOString().slice(0,10);
   return {
-    paycheck:2450, payAnchor, payEvery:14, payoffStrategy:'avalanche',
+    paycheck:2450, payoffStrategy:'avalanche',
     affirm:[
       {name:'Laptop (12-mo plan)',   amount:110, date:at(0,8),  left:7},
       {name:'Camping gear',          amount:65,  date:at(0,22), left:3},
@@ -201,33 +198,36 @@ function parseStart(d){if(!d)return null;const p=d.split('-').map(Number);return
 // A random short id for a new item.
 function uid(){return 'x'+Math.random().toString(36).slice(2,9);}
 
-// Pay schedule. Paydays repeat every payEvery days from payAnchor (a known payday),
-// so a month has 2 or 3 of them rather than fixed days-of-month. Day math runs in
-// whole UTC days to stay immune to DST shifts.
-const DEFAULT_PAY_ANCHOR='2026-09-04', DAYMS=86400000;
+// Pay schedule. Built in, not a setting: paid every other Friday, on the cycle that includes
+// PAY_CYCLE_START. A payday that lands on a bank holiday (or a weekend) is paid the business
+// day before, e.g. Fri Dec 25, 2026 is paid Thu Dec 24. If the pay schedule changes (a new
+// job), change PAY_CYCLE_START / PAY_EVERY here. A month has 2 or 3 paydays rather than fixed
+// days of the month. Day math runs in whole UTC days to stay immune to DST shifts.
+const PAY_CYCLE_START='2026-09-04', PAY_EVERY=14, DAYMS=86400000;
 // Day number for a date (days since 1970).
 function dayNum(y,m,d){return Math.round(Date.UTC(y,m,d)/DAYMS);}
-// Day number of the known payday you entered in Settings.
-function payAnchorNum(){const p=String(S.payAnchor||DEFAULT_PAY_ANCHOR).split('-').map(Number);return dayNum(p[0],(p[1]||1)-1,p[2]||1);}
-// Days between paydays (14 unless changed).
-function payEvery(){return Math.max(1,Number(S.payEvery)||14);}
-// Exact paydays you pasted in Settings (e.g. your employer's list for a year). The months
-// from the first one to the last one use only these dates; other months repeat every
-// payEvery days from the known payday.
-function payDatesCover(y,m){const p=S.payDates||[];if(!p.length)return false;const k=y+'-'+String(m+1).padStart(2,'0');return k>=p[0].slice(0,7)&&k<=p[p.length-1].slice(0,7);}
-// True if that date is a payday: on the exact list in the months it covers, otherwise a whole
-// number of pay periods away from the known payday.
-function isPayday(y,m,d){
-  if(payDatesCover(y,m))return S.payDates.includes(y+'-'+String(m+1).padStart(2,'0')+'-'+String(d).padStart(2,'0'));
-  const e=payEvery();return (((dayNum(y,m,d)-payAnchorNum())%e)+e)%e===0;
+// Days between paydays.
+function payEvery(){return PAY_EVERY;}
+// True on days the banks (Federal Reserve) are closed: New Year's Day, Martin Luther King Jr.
+// Day, Presidents Day, Memorial Day, Juneteenth, Independence Day, Labor Day, Columbus Day,
+// Veterans Day, Thanksgiving and Christmas. A fixed-date holiday on a Sunday is observed on
+// the Monday after; one on a Saturday is not moved (the banks are open that Friday).
+function isBankHoliday(n){
+  const t=dayNumToDate(n),wd=new Date(n*DAYMS).getUTCDay(),{y,m,d}=t;
+  const fixed=[[0,1],[5,19],[6,4],[10,11],[11,25]];
+  if(wd>=1&&wd<=5&&fixed.some(([fm,fd])=>fm===m&&fd===d))return true;
+  if(wd===1){const p=dayNumToDate(n-1);if(fixed.some(([fm,fd])=>fm===p.m&&fd===p.d))return true;}
+  // the nth weekday of a month; nth<0 counts from the end
+  const nth=(mm,w,k)=>{if(k>0){const f=new Date(Date.UTC(y,mm,1)).getUTCDay();return 1+((w-f+7)%7)+(k-1)*7;}const last=new Date(Date.UTC(y,mm+1,0)),l=last.getUTCDay();return last.getUTCDate()-((l-w+7)%7);};
+  return [[0,1,3],[1,1,3],[4,1,-1],[8,1,1],[9,1,2],[10,4,4]].some(([mm,w,k])=>mm===m&&d===nth(mm,w,k));
 }
-// Reads pay dates out of pasted text: 2027-01-08 or 1/8/2027 (or 1/8/27), separated by
-// anything. Returns real calendar dates only, sorted, without repeats, at most 400.
-function parsePayDates(txt){
-  const out=new Set(),add=(y,m,d)=>{const t=new Date(Date.UTC(y,m-1,d));if(y>=2000&&y<=2100&&t.getUTCMonth()===m-1&&t.getUTCDate()===d)out.add(t.toISOString().slice(0,10));};
-  String(txt==null?'':txt).replace(/\b(\d{4})-(\d{1,2})-(\d{1,2})\b|\b(\d{1,2})\/(\d{1,2})\/(\d{4}|\d{2})\b/g,(x,a,b,c,mo,dd,yy)=>{
-    if(a)add(+a,+b,+c);else add(yy.length===2?2000+Number(yy):+yy,+mo,+dd);return x;});
-  return [...out].sort().slice(0,400);
+// The day a regular payday is really paid: the business day on or before it.
+function paidOn(n){let p=n;for(let i=0;i<10;i++){const wd=new Date(p*DAYMS).getUTCDay();if(wd!==0&&wd!==6&&!isBankHoliday(p))break;p--;}return p;}
+// True if that date is a payday: a regular payday on the cycle, or the day one is paid early.
+function isPayday(y,m,d){
+  const n=dayNum(y,m,d),start=isoDayNum(PAY_CYCLE_START);
+  for(let k=0;k<7;k++){const r=n+k;if((((r-start)%PAY_EVERY)+PAY_EVERY)%PAY_EVERY===0&&paidOn(r)===n)return true;}
+  return false;
 }
 // How many days that month has.
 function daysInMonth(vi){const {y,m}=idxToYM(vi);return new Date(Date.UTC(y,m+1,0)).getUTCDate();}
@@ -339,9 +339,8 @@ function normalize(s){
   // paycheck (26 checks a year); s.income is kept but no longer read.
   if(s.paycheck==null)s.paycheck=s.income?Math.round(s.income*12/26*100)/100:0;
   s.paycheck=Number(s.paycheck)||0;
-  if(!/^\d{4}-\d{2}-\d{2}$/.test(String(s.payAnchor||'')))s.payAnchor=DEFAULT_PAY_ANCHOR;
-  s.payEvery=Math.max(1,Number(s.payEvery)||14);
-  s.payDates=parsePayDates(Array.isArray(s.payDates)?s.payDates.filter(v=>typeof v==='string').join(' '):'');
+  // Paydays are built in now; older saves' pay settings are no longer used.
+  delete s.payAnchor;delete s.payDates;delete s.payEvery;
   if(!s.incomeMonths||typeof s.incomeMonths!=='object')s.incomeMonths={};
   const safeId=v=>/^[A-Za-z0-9_-]{1,40}$/.test(String(v==null?'':v));
   SECTKEYS.forEach(k=>{if(!Array.isArray(s[k]))s[k]=[];s[k]=s[k].filter(it=>it&&typeof it==='object');s[k].forEach(it=>{
@@ -699,14 +698,10 @@ function renderIncomeBox(){
   ovEl.placeholder=base?String(Math.round(base)):'0';
   const payEl=document.getElementById('paycheck');
   if(document.activeElement!==payEl)payEl.value=S.paycheck||'';
-  const anchorEl=document.getElementById('payAnchor');
-  if(document.activeElement!==anchorEl)anchorEl.value=S.payAnchor||DEFAULT_PAY_ANCHOR;
-  const pdEl=document.getElementById('payDates'),pd=S.payDates||[];
-  if(document.activeElement!==pdEl)pdEl.value=pd.join(', ');
-  const ml=k=>MON[Number(k.slice(5,7))-1]+' '+k.slice(0,4);
-  document.getElementById('payDatesNote').textContent=pd.length
-    ?`${pd.length} payday${pd.length===1?'':'s'} entered. ${ml(pd[0])} to ${ml(pd[pd.length-1])} use only these dates; other months repeat every 2 weeks from the payday above. Clear the box to stop using them.`
-    :'Paste the pay dates from your pay calendar (just the pay date column, e.g. 2027-01-08 or 1/8/2027). The months they cover use only those dates, so holiday changes come out right.';
+  // The next few paydays, so you can see they're right (moved ones say why).
+  const nexts=[];let pn=todayNum()-1;
+  for(let i=0;i<4;i++){pn=nextPayday(pn);if(pn==null)break;const t=dayNumToDate(pn),moved=((pn-isoDayNum(PAY_CYCLE_START))%PAY_EVERY+PAY_EVERY)%PAY_EVERY!==0;nexts.push(MON[t.m]+' '+t.d+(moved?' (moved up for a bank holiday)':''));}
+  document.getElementById('payNext').textContent=`Paid every other Friday; a payday on a bank holiday is paid the business day before. Next: ${nexts.join(', ')}.`;
   document.getElementById('incMonthly').textContent=`${MONL[m]}: ${n} payday${n===1?'':'s'} · ${fmt0(incomeFor(selIdx))}${has?' (entered)':' (estimated)'}. Use the month arrows at the top to enter other months.`;
   document.getElementById('incCarry').textContent=Object.keys(S.incomeMonths||{}).length
     ?`Months you haven't entered use ${fmt(per)} per paycheck, carried from your latest entered month.`
@@ -1554,12 +1549,15 @@ function groupHTML(title,color,sects,empty,note){
 const DUP_STOP=new Set(['card','cards','credit','payment','payments','pmt','bill','autopay','monthly','the']);
 function nameKey(n){return String(n).toLowerCase().replace(/\(.*?\)/g,' ').split(/[^a-z0-9]+/).filter(w=>w&&!DUP_STOP.has(w)).sort().join(' ');}
 // Bills that look like a card on the Cards tab: the card's payment is already counted there,
-// so the bill would count it a second time. [{it, c}]
+// so the bill would count it a second time. Only bills that count in the month being viewed:
+// a bill that ended (deleted "from this month on"), hasn't started, or is skipped is left out.
+// [{it, c}]
 function dupBills(){
   const cards=(S.ccBalances||[]).map(c=>({c,k:nameKey(c.name)})).filter(x=>x.k);
   const out=[];
   ['recurring','affirm','payin4','oneoff'].forEach(sect=>(S[sect]||[]).forEach(it=>{
-    if(it.on===false)return;
+    const ev=evalItem(it,sect,selIdx);
+    if(ev.status!=='on'||!(ev.amt>0))return;
     const k=nameKey(it.name),hit=k&&cards.find(x=>x.k===k);
     if(hit)out.push({sect,it,c:hit.c});
   }));
@@ -2184,8 +2182,6 @@ window.delBill=(sect,id,how)=>{
 // Settings boxes: paycheck amount, a known payday, take-home for the month being viewed (and
 // its clear button), checking balance and its date. Typing saves after a short pause.
 let inT;document.getElementById('paycheck').oninput=e=>{S.paycheck=Number(e.target.value)||0;clearTimeout(inT);inT=setTimeout(()=>{save();render();},400);};
-document.getElementById('payAnchor').onchange=e=>{const v=e.target.value;if(/^\d{4}-\d{2}-\d{2}$/.test(v)){S.payAnchor=v;save();render();}else{e.target.value=S.payAnchor||DEFAULT_PAY_ANCHOR;}};
-document.getElementById('payDates').onchange=e=>{S.payDates=parsePayDates(e.target.value);save();render();e.target.value=S.payDates.join(', ');};
 let inOvT;document.getElementById('incOverride').oninput=e=>{
   const key=ymKey(selIdx),v=e.target.value;
   if(!S.incomeMonths)S.incomeMonths={};
