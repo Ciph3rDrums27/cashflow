@@ -8,7 +8,7 @@ import vm from 'node:vm';
 function loadApp() {
   let js = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
+  js += `\nglobalThis.app={SEED,demoSeed,sectionSum,use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
     calItems,paycheckPeriods,isPayday,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
@@ -499,6 +499,49 @@ test('a bill that ended or has not started yet is not flagged as counted twice',
   assert.equal(a.dupBills().length, 0);
   a.view(cur + 2);
   assert.equal(JSON.stringify(a.dupBills().map(x => x.it.id)), JSON.stringify(['later']));   // counts in that month, so it is flagged there
+});
+
+// Guardrail: every view shows the same total for the same month. Home's totals, the 12-month
+// projection and the cash-out chart use the monthly totals (cashOut and its parts); the
+// Calendar and the checking projection use the day-by-day list (calItems). If a change makes
+// them disagree, this fails. Checked over 12 months of the sample data, the demo data and a
+// made-up set with the awkward cases (rent paid ahead, Pay in 4 across months, a skipped month,
+// a moved day, bills that end or start later, a paused bill, a one-time payment, card payments).
+test('every view shows the same total for the same month', () => {
+  const a = loadApp(); const cur = a.curIdx(), k = n => a.ymKey(cur + n);
+  const t = new Date(); const iso = (n, d) => { const x = new Date(Date.UTC(t.getFullYear(), t.getMonth() + n, d)); return x.toISOString().slice(0, 10); };
+  const awkward = base({
+    recurring: [
+      { id: 'rent', name: 'Rent', amount: 1500, day: 1, paidEarly: true },
+      { id: 'ph', name: 'Phone', amount: 70, day: 31, monthAdj: { [k(1)]: { skip: true }, [k(2)]: { day: 3 } } },
+      { id: 'en', name: 'Energy', amount: 90, day: 20, variable: true, months: { [k(0)]: 120 } },
+      { id: 'gr', name: 'Groceries', amount: 400, day: null, variable: true, spent: { [k(0)]: 150 } },
+      { id: 'old', name: 'Old gym', amount: 40, day: 5, end: k(2) },
+      { id: 'new', name: 'New gym', amount: 45, day: 5, start: k(3) },
+      { id: 'off', name: 'Paused thing', amount: 99, day: 9, on: false },
+    ],
+    affirm: [{ id: 'af', name: 'Plan A', amount: 55, date: iso(0, 12), left: 4 }],
+    payin4: [{ id: 'p4', name: 'Split buy', amount: 30, date: iso(0, 25), count: 4, every: 14 }],
+    oneoff: [{ id: 'oo', name: 'Repair', amount: 300, date: iso(2, 14) }],
+    ccplans: [{ id: 'cp', name: 'Card plan', amount: 60, date: iso(0, 10), left: 6 }],
+    card: [{ id: 'ch', name: 'Streaming', amount: 12, date: iso(0, 9), kind: 'recur' }],
+    ccBalances: [{ id: 'c1', name: 'Card One', apr: 22, payment: 150, dueDay: 18, balanceMonths: { [k(0)]: 1200 }, payMonths: { [k(1)]: 400 } },
+                 { id: 'c2', name: 'Card Two', apr: 18, payment: 60, dueDay: 31, autoPay: true, balanceMonths: { [k(0)]: 500 } }],
+    chargeCardId: 'c1',
+  });
+  const money = n => Math.round(n * 100) / 100;
+  for (const [label, data] of [['sample', a.SEED], ['demo', a.demoSeed()], ['awkward', awkward]]) {
+    a.use(data);
+    for (let v = cur; v < cur + 12; v++) {
+      const items = a.calItems(v), where = `${label} ${a.ymKey(v)}`;
+      assert.equal(money(items.reduce((s, i) => s + i.amount, 0)), money(a.cashOut(v)), `${where}: Calendar total vs monthly total`);
+      for (const sect of ['recurring', 'affirm', 'payin4', 'oneoff'])
+        assert.equal(money(items.filter(i => i.sect === sect).reduce((s, i) => s + i.amount, 0)), money(a.sectionSum(sect, v)), `${where}: ${sect}`);
+      assert.equal(money(items.filter(i => i.sect === 'cardpay').reduce((s, i) => s + i.amount, 0)), money(a.cardPaymentTotal(v)), `${where}: card payments`);
+      // money in: each paycheck times the paydays is the month's take-home
+      assert.equal(money(a.paycheckFor(v) * a.paydaysIn(v).length), money(a.incomeFor(v)), `${where}: paychecks vs take-home`);
+    }
+  }
 });
 
 test('imported data with unsafe ids or odd values is cleaned up', () => {
