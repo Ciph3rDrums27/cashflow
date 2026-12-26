@@ -92,9 +92,11 @@ test('a hostile backup cannot inject HTML into the Cards tab rows, including a m
   const a = loadApp();
   const k = a.ymKey(a.curIdx());
   const S = a.use({ ccBalances: [{ id: 'c1', name: EVIL, apr: EVIL, payment: EVIL, dueDay: EVIL,
-    dueMonths: { [k]: EVIL, [EVIL]: 5, __proto__: 7 }, payMonths: { [k]: EVIL }, balanceMonths: { [k]: EVIL } }] });
+    dueMonths: { [k]: EVIL, [EVIL]: 5, __proto__: 7 }, payMonths: { [k]: EVIL }, balanceMonths: { [k]: EVIL },
+    paymentFrom: { [k]: EVIL, [EVIL]: 5 } }], paycheckFrom: { [k]: EVIL, [EVIL]: 5 } });
   // only a real month with a whole day 1-31 survives
   assert.equal(JSON.stringify(S.ccBalances[0].dueMonths), '{}');
+  assert.equal(JSON.stringify(S.ccBalances[0].paymentFrom) + JSON.stringify(S.paycheckFrom), '{}{}');
   a.renderCardBalances();
   const out = a.drawn('ccBalRows');
   assert.ok(out.includes('ccbrow'), 'card row was drawn');

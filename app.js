@@ -251,7 +251,7 @@ function incomeFor(vi){
 function carriedPerCheck(vi){
   const keys=Object.keys(S.incomeMonths||{}).filter(k=>/^\d{4}-\d{2}$/.test(k)&&monthStartIdx(k)<vi).sort();
   for(let i=keys.length-1;i>=0;i--){const k=keys[i],n=paydaysIn(monthStartIdx(k)).length;if(n)return Number(S.incomeMonths[k])/n;}
-  return Number(S.paycheck)||0;
+  return paycheckAt(vi);
 }
 // What one paycheck brings in that month.
 function paycheckFor(vi){const n=paydaysIn(vi).length;return n?incomeFor(vi)/n:carriedPerCheck(vi);}
@@ -342,6 +342,9 @@ function normalize(s){
   // Paydays are built in now; older saves' pay settings are no longer used.
   delete s.payAnchor;delete s.payDates;delete s.payEvery;
   if(!s.incomeMonths||typeof s.incomeMonths!=='object')s.incomeMonths={};
+  // Paycheck and card payment changes by month: only month keys with a dollar amount survive.
+  const fromMap=src=>{const out={};if(src&&typeof src==='object')Object.keys(src).forEach(k=>{const v=Number(src[k]);if(/^\d{4}-\d{2}$/.test(k)&&isFinite(v)&&v>=0)out[k]=v;});return out;};
+  s.paycheckFrom=fromMap(s.paycheckFrom);
   const safeId=v=>/^[A-Za-z0-9_-]{1,40}$/.test(String(v==null?'':v));
   SECTKEYS.forEach(k=>{if(!Array.isArray(s[k]))s[k]=[];s[k]=s[k].filter(it=>it&&typeof it==='object');s[k].forEach(it=>{
     if(!safeId(it.id))it.id=uid();if(it.on===undefined)it.on=true;
@@ -363,6 +366,7 @@ function normalize(s){
     // Let the Calendar pick the payday the payment fits on (see autoPayDay). true or nothing.
     c.autoPay=c.autoPay===true;
     if(!c.payMonths||typeof c.payMonths!=='object')c.payMonths={};
+    c.paymentFrom=fromMap(c.paymentFrom);
     // Balances are now anchored to the month they were read in. An older save held a
     // single flat balance, which implicitly meant "as of today" - anchor it there.
     // Only seeds when the map is absent, so deliberately clearing every anchor sticks.
@@ -486,14 +490,14 @@ async function load(){
 function cardPayFor(c,vi){
   const key=ymKey(vi);
   const ov=c.payMonths&&c.payMonths[key];
-  return ov!=null?Number(ov):(Number(c.payment)||0);
+  return ov!=null?Number(ov):paymentAt(c,vi);
 }
 // Cash that actually goes to this card in month vi. A payment typed for that month is
 // taken as given; the normal monthly payment stops once there's nothing left to pay.
 function cardCashPay(c,vi){
   const ov=c.payMonths&&c.payMonths[ymKey(vi)];
   if(ov!=null)return Number(ov);
-  return Math.min(Number(c.payment)||0,balanceFor(c,vi));
+  return Math.min(paymentAt(c,vi),balanceFor(c,vi));
 }
 // Card balance by month. A balance you type is an *actual* reading tied to the month you
 // typed it in. Any later month is projected from the most recent actual, one month at a
@@ -589,9 +593,12 @@ function payin4Dates(it){
 // Bills paid ahead (rent) are covered by the previous month's last paycheck, so month
 // vi carries the bill that falls due in month vi+1.
 function billVi(it,vi){return it.paidEarly?vi+1:vi;}
-// A recurring amount that changed: the latest change at or before month vi applies, so
-// raising rent next year doesn't rewrite what you paid before.
-function amountAt(it,vi){let a=Number(it.amount)||0;const ch=it.amountFrom||{};Object.keys(ch).filter(k=>/^\d{4}-\d{2}$/.test(k)&&monthStartIdx(k)<=vi).sort().forEach(k=>{a=Number(ch[k])||0;});return a;}
+// An amount that changed from a month on ({'2027-03':2600}): the latest change at or before
+// month vi applies, so a change made today doesn't rewrite the months before it.
+function valueAt(base,from,vi){let a=Number(base)||0;const ch=from||{};Object.keys(ch).filter(k=>/^\d{4}-\d{2}$/.test(k)&&monthStartIdx(k)<=vi).sort().forEach(k=>{a=Number(ch[k])||0;});return a;}
+function amountAt(it,vi){return valueAt(it.amount,it.amountFrom,vi);}
+function paycheckAt(vi){return valueAt(S.paycheck,S.paycheckFrom,vi);}
+function paymentAt(c,vi){return valueAt(c.payment,c.paymentFrom,vi);}
 // The core calculation. For one item and one month it answers: how much does this cost
 // that month, and what state is it in?
 //   amt    - dollars counted that month
@@ -697,7 +704,7 @@ function renderIncomeBox(){
   const n=paydaysIn(selIdx).length, per=carriedPerCheck(selIdx), base=per*n;
   ovEl.placeholder=base?String(Math.round(base)):'0';
   const payEl=document.getElementById('paycheck');
-  if(document.activeElement!==payEl)payEl.value=S.paycheck||'';
+  if(document.activeElement!==payEl)payEl.value=paycheckAt(selIdx)||'';
   // The next few paydays, so you can see they're right (moved ones say why).
   const nexts=[];let pn=todayNum()-1;
   for(let i=0;i<4;i++){pn=nextPayday(pn);if(pn==null)break;const t=dayNumToDate(pn),moved=((pn-isoDayNum(PAY_CYCLE_START))%PAY_EVERY+PAY_EVERY)%PAY_EVERY!==0;nexts.push(MON[t.m]+' '+t.d+(moved?' (moved up for a bank holiday)':''));}
@@ -705,7 +712,7 @@ function renderIncomeBox(){
   document.getElementById('incMonthly').textContent=`${MONL[m]}: ${n} payday${n===1?'':'s'} · ${fmt0(incomeFor(selIdx))}${has?' (entered)':' (estimated)'}. Use the month arrows at the top to enter other months.`;
   document.getElementById('incCarry').textContent=Object.keys(S.incomeMonths||{}).length
     ?`Months you haven't entered use ${fmt(per)} per paycheck, carried from your latest entered month.`
-    :'Months use your paycheck amount times the paydays in that month.';
+    :`Months use your paycheck amount times the paydays in that month. A paycheck change applies from ${MONL[m]} on.`;
 }
 // Switches tabs and remembers the choice for next time.
 window.setView=v=>{
@@ -1669,8 +1676,8 @@ function renderCardBalances(){
     <div><span class="lab" style="cursor:help" title="${balTitle}">Balance $ <span class="btag${isAct?' act':''}" id="ccbtag_${c.id}">${isAct?'actual':'proj'}</span></span><input class="mono" type="number" inputmode="decimal" value="${bal?Math.round(bal*100)/100:''}" placeholder="0" title="${balTitle}" data-input="ccbBalInput('${c.id}',this.value)"></div>
     <div><span class="lab">APR %</span><input class="mono" type="number" inputmode="decimal" value="${esc(c.apr||'')}" placeholder="0" data-input="ccbInput('${c.id}','apr',this.value)"></div>
     <div><span class="lab" style="cursor:help" title="${dueTitle}">Due day <span class="btag" id="ccbduetag_${c.id}" style="display:${dueOv?'inline':'none'}">${esc(mLabel)} only</span></span><input class="mono" type="number" inputmode="numeric" min="1" max="31" value="${esc(cardDueDay(c,selIdx)||'')}" placeholder="—" title="${dueTitle}" data-input="ccbDueInput('${c.id}',this.value)"><button class="lnk" id="ccbdueall_${c.id}" style="display:${dueOv?'inline':'none'};font-size:11px;margin-top:3px" title="Make this day the normal due day for every month" data-click="ccbDueAll('${c.id}')">use every month</button><label class="autolab" title="The Calendar puts each month's payment on the last payday before the due day, so it goes to the card the day the money arrives. Only if checking stays at $0 or more; otherwise it stays on the due day. A day you type for one month still wins."><input type="checkbox" ${c.autoPay?'checked':''} data-change="ccbAuto('${c.id}',this.checked)">pay on payday</label></div>
-    <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off.">Payment $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(c.payment||'')}" placeholder="0" title="Your normal monthly payment to this card. Used every month by default, and stops once the card is paid off." data-input="ccbInput('${c.id}','payment',this.value)"></div>
-    <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate.">${esc(mLabel)} $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(hasOv?c.payMonths[key]:'')}" placeholder="${c.payment||0}" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(c.payment||0)}). Counted in the payoff estimate." data-input="ccbMonthInput('${c.id}',this.value)"></div>
+    <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Your normal monthly payment to this card. Changes apply from ${esc(mLabel)} on. Stops once the card is paid off.">Payment $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(paymentAt(c,selIdx)||'')}" placeholder="0" title="Your normal monthly payment to this card. Changes apply from ${esc(mLabel)} on. Stops once the card is paid off." data-input="ccbInput('${c.id}','payment',this.value)"></div>
+    <div><span class="lab" style="color:var(--ccplan);cursor:help" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(paymentAt(c,selIdx))}). Counted in the payoff estimate.">${esc(mLabel)} $/mo</span><input class="mono" type="number" inputmode="decimal" value="${esc(hasOv?c.payMonths[key]:'')}" placeholder="${paymentAt(c,selIdx)}" title="Optional override for ${esc(mLabel)} only. Leave blank to use your normal payment (${fmt0(paymentAt(c,selIdx))}). Counted in the payoff estimate." data-input="ccbMonthInput('${c.id}',this.value)"></div>
     <div><span class="lab" style="color:var(--income);cursor:help" title="${availTitle}">${esc(mLabel)} safe to pay</span><span class="intv" id="ccbavail_${c.id}" title="${availTitle}" style="color:var(--income)">$0.00</span><span class="availx" id="ccbavailx_${c.id}"></span></div>
     <div><span class="lab" style="color:var(--income);cursor:help" title="What's left on this card once ${esc(mLabel)}'s payment goes through. This is the figure next month builds on.">After pay</span><span class="intv" id="ccbafter_${c.id}" style="color:var(--income)">$0.00</span></div>
     <div><span class="lab">Interest/mo</span><span class="intv" id="ccbint_${c.id}">$0.00</span></div>
@@ -1699,15 +1706,15 @@ function payoffPlan(c,from,charge,extra){
     const key=ymKey(v);
     if(v>from&&c.balanceMonths&&c.balanceMonths[key]!=null)bal=Math.max(0,Number(c.balanceMonths[key])||0);
     const ov=c.payMonths&&c.payMonths[key];
-    const pay=Math.min(bal,(ov!=null?Number(ov):Math.min(Number(c.payment)||0,bal))+(Number(extra)||0));
+    const pay=Math.min(bal,(ov!=null?Number(ov):Math.min(paymentAt(c,v),bal))+(Number(extra)||0));
     const after=Math.max(0,bal-pay);
     if(after<0.005)return {state:'ok',n:v-from+1,v,paid:interest,charge:ch};
     const int=after*im;
     interest+=int;
     bal=after+int+cardChargesFor(c,v);
   }
-  const net=(Number(c.payment)||0)-ch;
-  return (Number(c.payment)||0)<=0?{state:'nopay',interest:start*im,charge:ch}:{state:'under',interest:start*im,charge:ch,net};
+  const pm=paymentAt(c,from),net=pm-ch;
+  return pm<=0?{state:'nopay',interest:start*im,charge:ch}:{state:'under',interest:start*im,charge:ch,net};
 }
 // Recalculates the figures on the Cards tab without redrawing the input boxes, so typing isn't
 // interrupted: interest and balance after payment for each card, the totals, and the summary
@@ -1748,8 +1755,8 @@ function ccbRecalc(){
       let t;
       if(po.state==='nopay')t=`set a payment`;
       else if(po.state==='under')t=chg>0
-        ?`<span style="color:var(--card)">underwater</span> — ${fmt0(c.payment)}/mo less ${fmt0(chg)}/mo new charges leaves ${fmt0(po.net)} against ${fmt0(po.interest)}/mo interest, balance grows`
-        :`<span style="color:var(--card)">underwater</span> — ${fmt0(c.payment)}/mo < ${fmt0(po.interest)}/mo interest, balance grows`;
+        ?`<span style="color:var(--card)">underwater</span> — ${fmt0(paymentAt(c,selIdx))}/mo less ${fmt0(chg)}/mo new charges leaves ${fmt0(po.net)} against ${fmt0(po.interest)}/mo interest, balance grows`
+        :`<span style="color:var(--card)">underwater</span> — ${fmt0(paymentAt(c,selIdx))}/mo < ${fmt0(po.interest)}/mo interest, balance grows`;
       else t=`paid off <strong>${MON[idxToYM(po.v).m]} ${idxToYM(po.v).y}</strong> (${po.n}mo), ~${fmt0(po.paid)} interest${chg>0?` (after ${fmt0(chg)}/mo new charges)`:''}`;
       return `<div style="margin:2px 0">• <strong>${esc(c.name)}</strong> — ${fmt0(bals[c.id])} at ${(Number(c.apr)||0).toFixed(2)}%, ${fmt0(cardCashPay(c,selIdx))} in ${mLab} → ${t}</div>`;
     }).join('');
@@ -1813,7 +1820,8 @@ let ccbT;
 // A card's name, APR or normal payment was edited.
 window.ccbInput=(id,field,val)=>{
   const c=S.ccBalances.find(x=>x.id===id);if(!c)return;
-  c[field]=field==='name'?val:(Number(val)||0);
+  if(field==='payment')setFrom(c,'payment',Number(val)||0);
+  else c[field]=field==='name'?val:(Number(val)||0);
   ccbRecalc();
   if(field!=='name'){renderCards();renderProjection();}
   clearTimeout(ccbT);ccbT=setTimeout(save,400);
@@ -2181,7 +2189,9 @@ window.delBill=(sect,id,how)=>{
 };
 // Settings boxes: paycheck amount, a known payday, take-home for the month being viewed (and
 // its clear button), checking balance and its date. Typing saves after a short pause.
-let inT;document.getElementById('paycheck').oninput=e=>{S.paycheck=Number(e.target.value)||0;clearTimeout(inT);inT=setTimeout(()=>{save();render();},400);};
+// Paycheck and card payment changes apply from the month being viewed on.
+function setFrom(obj,key,v){const f=obj[key+'From']||(obj[key+'From']={});f[ymKey(selIdx)]=v;}
+let inT;document.getElementById('paycheck').oninput=e=>{setFrom(S,'paycheck',Number(e.target.value)||0);clearTimeout(inT);inT=setTimeout(()=>{save();render();},400);};
 let inOvT;document.getElementById('incOverride').oninput=e=>{
   const key=ymKey(selIdx),v=e.target.value;
   if(!S.incomeMonths)S.incomeMonths={};
