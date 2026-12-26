@@ -2248,6 +2248,35 @@ function doExport(){
   save();render();
 }
 window.doExport=doExport;
+// ========== PAYMENT REMINDERS ==========
+// A calendar file (.ics) with every dated payment from today to the end of next month, one
+// all-day event each, e.g. "Phone · $80.00". Google Calendar can import it. Bills a statement
+// showed as paid are left out. Names come from saved data, so they are escaped for the file
+// format and line breaks are removed: a name can't add lines of its own to the file.
+function remindersICS(){
+  const from=todayNum(),t=dayNumToDate(from),to=monthEndNum(ymKey(mi(t.y,t.m)+1));
+  const ics=v=>String(v).replace(/[\x00-\x1f\x7f]+/g,' ').replace(/\\/g,'\\\\').replace(/;/g,'\\;').replace(/,/g,'\\,');
+  const ymd=n=>{const d=dayNumToDate(n);return d.y+String(d.m+1).padStart(2,'0')+String(d.d).padStart(2,'0');};
+  // lines over 75 characters are folded onto the next line, as the format requires
+  const fold=l=>{let o='';while(l.length>74){o+=l.slice(0,74)+'\r\n ';l=l.slice(74);}return o+l;};
+  const now=new Date().toISOString().replace(/[-:]/g,'').replace(/\.\d+/,'');
+  const lines=['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//Cashflow//Payment reminders//EN','CALSCALE:GREGORIAN','X-WR-CALNAME:Cashflow payments'];
+  upcomingBills(from,to).forEach(i=>{
+    lines.push('BEGIN:VEVENT',
+      // the same payment gets the same id each time, so a calendar can tell it is not new
+      'UID:'+i.sect+'-'+i.id+'-'+ymd(i.n)+'@cashflow',
+      'DTSTAMP:'+now,'DTSTART;VALUE=DATE:'+ymd(i.n),'DTEND;VALUE=DATE:'+ymd(i.n+1),
+      'SUMMARY:'+ics(i.name+' · '+(i.est?'about ':'')+fmt(i.amount)),
+      'TRANSP:TRANSPARENT','END:VEVENT');
+  });
+  lines.push('END:VCALENDAR');
+  return lines.map(fold).join('\r\n')+'\r\n';
+}
+document.getElementById('remindersBtn').onclick=()=>{
+  const b=new Blob([remindersICS()],{type:'text/calendar'}),url=URL.createObjectURL(b),a=document.createElement('a');
+  a.href=url;a.download='cashflow-reminders-'+todayISO()+'.ics';document.body.appendChild(a);a.click();a.remove();
+  setTimeout(()=>URL.revokeObjectURL(url),2000);
+};
 document.getElementById('exportBtn').onclick=doExport;
 document.getElementById('importBtn').onclick=()=>document.getElementById('importFile').click();
 // The largest file either import will read. A real backup or statement is far smaller; the
