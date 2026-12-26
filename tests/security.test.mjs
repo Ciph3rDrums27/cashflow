@@ -14,20 +14,24 @@ const appJs = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 function loadApp() {
   let js = appJs;
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,renderSections,remindersICS,parseChaseCSV,impRender,setIMP(v){IMP=v;},guessDest,runAction,ACTIONS,window,
+  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,renderSections,renderHome,ccbRecalc,remindersICS,parseChaseCSV,impRender,setIMP(v){IMP=v;},guessDest,runAction,ACTIONS,window,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},
     edit(sect,id){editing={sect,id};},next(){selIdx=curIdx()+1;},showAll(){SECTKEYS.forEach(k=>{doneOpen[k]=true;addOpen[k]=true;});addOpen.disc=true;},get S(){return S}};`;
-  const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
+  const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {}, remove() {} });
+  const made = []; // elements the app created, e.g. a dialog
   const els = {}; // one stand-in element per id, so a test can read what was drawn into it
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set, Map, URLSearchParams, RegExp,
     window: { addEventListener() {}, innerWidth: 1200 }, navigator: {}, location: { protocol: 'file:', search: '', pathname: '/' },
     localStorage: { getItem: () => null, setItem() {} },
-    document: { getElementById: id => (els[id] ||= el()), querySelectorAll: () => [], addEventListener() {}, createElement: el, activeElement: null, body: { appendChild() {} } },
+    document: { getElementById: id => (els[id] ||= el()), querySelectorAll: () => [], addEventListener() {}, createElement: () => { const e = el(); made.push(e); return e; }, activeElement: null, body: { appendChild() {} } },
   };
   ctx.globalThis = ctx;
   vm.runInNewContext(js, ctx);
+  // In a browser, functions put on window can be called by name; do the same here.
+  for (const k of Object.keys(ctx.window)) if (!(k in ctx)) ctx[k] = ctx.window[k];
   ctx.app.drawn = id => String(els[id] && els[id].innerHTML || '');
+  ctx.app.lastMade = () => String(made.length && made[made.length - 1].innerHTML || '');
   return ctx.app;
 }
 
@@ -261,4 +265,28 @@ test('a hostile bill name cannot add its own lines to the payment reminders file
   assert.equal(lines.filter(l => l === 'BEGIN:VEVENT').length, lines.filter(l => l.startsWith('UID:')).length, 'one event per payment');
   assert.ok(!lines.some(l => l.startsWith('SUMMARY:fake')), 'name started a line of its own');
   assert.ok(lines.some(l => l.includes('fake\\;a\\,b\\\\')), 'special characters escaped');
+});
+
+test('hostile names cannot inject HTML into Home, the card payoff summary or the budgets shown after an import', () => {
+  const a = loadApp();
+  const k = a.ymKey(a.curIdx()), [y, m] = k.split('-');
+  a.use({ recurring: [{ id: 'g', name: EVIL, amount: 300, day: null, variable: true }, { id: 'b', name: EVIL, amount: 40, day: 28 }],
+    ccBalances: [{ id: 'c1', name: EVIL, apr: 24, payment: 300, balanceMonths: { [k]: 2400 } }],
+    checking: { amount: 500, date: `${k}-01` }, merchantMap: {} });
+  a.renderHome(); a.renderCardBalances(); a.ccbRecalc();
+  for (const id of ['home', 'ccBalSummary']) {
+    const out = a.drawn(id);
+    assert.ok(out.length > 100, id + ' drawn');
+    assert.ok(!out.includes('<xss-probe') && !out.includes('data-probe="') && !out.includes("data-probe='"), id + ': injected');
+  }
+  assert.ok(a.drawn('home').includes('Lowest point'), 'lowest point shown');
+  assert.ok(a.drawn('ccBalSummary').includes('An extra $100'), 'extra $100 line shown');
+  const r = a.parseChaseCSV(`Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #
+DEBIT,${m}/02/${y},Corner Shop,-12.00,DEBIT_CARD,,,`);
+  r.txns.forEach(t => { t.sel = true; t.dest = 'g'; });
+  a.setIMP(r);
+  try { a.window.impCommit(); } catch (e) { /* redrawing the whole page is not available in tests */ }
+  const out = a.lastMade();
+  assert.ok(out.includes('Where your budgets stand'), 'budget summary shown after import');
+  assert.ok(!out.includes('<xss-probe') && !out.includes('data-probe="') && !out.includes("data-probe='"), 'import summary: injected');
 });

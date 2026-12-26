@@ -1013,6 +1013,18 @@ function whyShort(items,when){
   const rows=[...items].sort((a,b)=>b.amount-a.amount).slice(0,3).map(i=>`<div class="budrow"><span>${esc(i.name)}${i.sect==='oneoff'?'<span class="est">one-time</span>':''}${i.n?` <span class="pcdt">${fmtDay(i.n)}</span>`:''}</span><span class="mono">${fmt0(i.amount)}</span></div>`);
   return `<div class="bud"><div class="hero-lab">Why you're short</div><div class="budhint" style="margin-top:4px">Biggest costs ${when}:</div>${rows.join('')}</div>`;
 }
+// The day in the 30 from day `from` that checking gets closest to $0: {n, v}. The first such
+// day if there are several.
+function lowPoint(rb,from){let low={n:from,v:rb.at(from)};for(let n=from+1;n<=from+30;n++)if(rb.at(n)<low.v-0.004)low={n,v:rb.at(n)};return low;}
+// Budget vs. actual: what you've logged in month vi against each everyday budget. Used on
+// Home and after a statement import.
+function budgetRows(vi){
+  const k=ymKey(vi);
+  return (S.recurring||[]).filter(it=>it.on!==false&&it.variable&&it.day==null&&amountAt(it,vi)>0).map(it=>{
+    const b=amountAt(it,vi),sp=Number(it.spent&&it.spent[k])||0,over=sp>b;
+    return `<div class="budrow"><span>${esc(it.name)}</span><span class="mono${over?' warnt':''}">${fmt0(sp)} of ${fmt0(b)}${over?' · over by '+fmt0(sp-b):''}</span></div><div class="budbar"><i class="${over?'over':''}" style="width:${Math.min(100,sp/b*100)}%"></i></div>`;
+  }).join('');
+}
 // Draws Home:
 //   - Safe to spend: the projected checking balance on the day before your next payday.
 //     With no checking balance entered, it shows this month's take-home minus cash out.
@@ -1028,9 +1040,11 @@ function renderHome(){
   if(rb){
     // Safe to spend = what's left in checking the day before your next paycheck.
     const end=np?np-1:tNow+14,now=rb.at(tNow),left=rb.at(end),stale=S.checking.date!==todayISO();
+    const low=lowPoint(rb,tNow);
     main=`<div class="hero-lab">Safe to spend until ${np?fmtDay(np):'payday'}</div>
       <div class="hero-num${left<0?' neg':''}">${left<0?'Short '+fmt0(-left):fmt0(left)}</div>
       <div class="hero-sub">${now-left>0.5?`${fmt0(now)} in checking, minus ${fmt0(now-left)} in bills due before payday.`:'No bills due before payday.'} Groceries, gas and other day-to-day spending come out of this.</div>
+      <div class="hero-sub">Lowest point in the next 30 days: <strong class="${low.v<0?'warnt':''}">${low.v<0?'short '+fmt0(-low.v):fmt0(low.v)}</strong> on ${low.n===tNow?'today':fmtDay(low.n)}, before day-to-day spending.</div>
       ${stale?`<div class="hero-meta">Based on your ${fmtDay(rb.start)} balance. <button class="lnk" data-click="setView('settings')">Update it</button></div>`:''}`;
     if(left<0)main+=whyShort(upcomingBills(tNow+1,end),'before payday');
   }else{
@@ -1042,12 +1056,7 @@ function renderHome(){
     if(left<0)main+=whyShort(calItems(cur),'this month');
   }
   const notes=[];
-  // Budget vs. actual: what you've logged this month against each everyday budget.
-  const k=ymKey(cur);
-  const bud=(S.recurring||[]).filter(it=>it.on!==false&&it.variable&&it.day==null&&amountAt(it,cur)>0).map(it=>{
-    const b=amountAt(it,cur),sp=Number(it.spent&&it.spent[k])||0,over=sp>b;
-    return `<div class="budrow"><span>${esc(it.name)}</span><span class="mono${over?' warnt':''}">${fmt0(sp)} of ${fmt0(b)}${over?' · over by '+fmt0(sp-b):''}</span></div><div class="budbar"><i class="${over?'over':''}" style="width:${Math.min(100,sp/b*100)}%"></i></div>`;
-  }).join('');
+  const bud=budgetRows(cur);
   const budget=bud?`<div class="bud"><div class="hero-lab">${MONL[idxToYM(cur).m]} budget</div>${bud}<div class="budhint">Use + Log to count spending against a budget.</div></div>`:'';
   const noDue=(S.ccBalances||[]).reduce((t,c)=>t+(cardDueDay(c,cur)==null?cardCashPay(c,cur):0),0);
   if(rb&&noDue>0)notes.push(`<span class="warnt">Not counted:</span> ${fmt0(noDue)} in card payments with no due day. <button class="lnk" data-click="setView('cards')">Set due days</button>`);
@@ -1775,9 +1784,12 @@ function ccbRecalc(){
       else t=`paid off <strong>${MON[idxToYM(po.v).m]} ${idxToYM(po.v).y}</strong> (${po.n}mo), ~${fmt0(po.paid)} interest${chg>0?` (after ${fmt0(chg)}/mo new charges)`:''}`;
       return `<div style="margin:2px 0">• <strong>${esc(c.name)}</strong> — ${fmt0(bals[c.id])} at ${(Number(c.apr)||0).toFixed(2)}%, ${fmt0(cardCashPay(c,selIdx))} in ${mLab} → ${t}</div>`;
     }).join('');
-    const strat=payoffStrategy==='snowball'
+    let strat=payoffStrategy==='snowball'
       ?`<div style="margin-top:8px"><strong>Snowball:</strong> keep paying the others as scheduled and put every spare dollar toward <strong>${esc(target.name)}</strong> (${fmt0(bals[target.id])} — your smallest balance, for a quick win). Clear it, then roll its payment onto the next-smallest balance.</div>`
       :`<div style="margin-top:8px"><strong>Avalanche:</strong> keep paying the others as scheduled and put every spare dollar toward <strong>${esc(target.name)}</strong> (${(Number(target.apr)||0).toFixed(2)}% — your most expensive). Clear it, then roll its payment onto the next-highest APR.</div>`;
+    // What an extra $100 a month to the card to pay first would save.
+    {const chg=cardChargesFor(target,Math.max(selIdx,curIdx())+1),a=payoffPlan(target,selIdx,chg),b=payoffPlan(target,selIdx,chg,100);
+     if(a.state==='ok'&&b.state==='ok'&&a.paid-b.paid>=1)strat+=`<div style="margin-top:6px">An extra $100 a month to <strong>${esc(target.name)}</strong> saves about <strong>${fmt0(a.paid-b.paid)}</strong> in interest${a.n>b.n?` and pays it off ${a.n-b.n} month${a.n-b.n===1?'':'s'} sooner`:''}.</div>`;}
     const chgCard=S.ccBalances.find(c=>c.id===S.chargeCardId);
     const note=charging>0?`<div style="margin-top:6px;color:var(--mute)">You're charging about ${fmt0(charging)}/mo in recurring plans + charges — ${chgCard
       ?`added back onto <strong>${esc(chgCard.name)}</strong> each month in the projections above.`
@@ -2563,6 +2575,7 @@ window.impCommit=()=>{
   const before=JSON.stringify({at:todayISO(),data:S});
   Promise.resolve().then(()=>store.set(PREV_KEY,before)).catch(()=>{});
   if(IMP.bal&&IMP.bal.ok&&IMP.bal.sel)S.checking={amount:IMP.bal.amount,date:IMP.bal.date};
+  const budMonths=new Set();
   IMP.txns.filter(t=>t.sel).forEach(t=>{
     if(t.dest==='paid'&&t.match){S.paid[t.match.key]=t.date;S.imported[t.key]=todayISO();return;}
     const it=t.dest!=='oneoff'&&S.recurring.find(x=>x.id===t.dest);
@@ -2581,12 +2594,17 @@ window.impCommit=()=>{
       const old=S.recurring.find(x=>x.id===S.merchantMap[t.name]),k=t.date.slice(0,7);
       if(old&&discEarlier(old,k)+0.004>=t.amount){const v=Math.round(((Number(old.spent[k])||0)-t.amount)*100)/100;if(v>0)old.spent[k]=v;else delete old.spent[k];}
     }
-    if(it)logPurchase(it,t.date,t.name,t.amount,t.cat);
+    if(it){logPurchase(it,t.date,t.name,t.amount,t.cat);budMonths.add(t.date.slice(0,7));}
     else S.oneoff.push({id:uid(),name:t.name,amount:t.amount,date:t.date,on:true,src:'chase'});
     S.merchantMap[t.name]=it?it.id:'oneoff';
     S.imported[t.key]=todayISO();
   });
-  impClose();save();render();
+  impClose();save();
+  // Where the budgets this import added to stand now (the two latest months).
+  const months=[...budMonths].sort().reverse().slice(0,2).map(k=>{const vi=monthStartIdx(k),{y,m}=idxToYM(vi),rows=budgetRows(vi);
+    return rows?`<div class="bud"><div class="hero-lab">${MONL[m]} ${y}</div>${rows}</div>`:'';}).join('');
+  if(months)showModal(`<h2>Imported</h2><p class="ph">Where your budgets stand now:</p>${months}<div class="imp-foot"><span></span><button class="btn" data-click="closeModal()">OK</button></div>`);
+  render();
 };
 // A statement file was chosen: read it and open the review dialog.
 document.getElementById('stmtBtn').onclick=()=>document.getElementById('stmtFile').click();
