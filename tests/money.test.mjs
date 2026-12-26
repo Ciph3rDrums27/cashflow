@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={SEED,demoSeed,sectionSum,use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,isPayday,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,paycheckAt,isPayday,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -551,4 +551,18 @@ test('imported data with unsafe ids or odd values is cleaned up', () => {
   assert.equal(s.recurring[0].name, '5');
   assert.equal(typeof s.card[0].date, 'string');
   assert.equal(a.normalize([1, 2]).recurring.length, 0);
+});
+
+test('paycheck and card payment changes apply from the month being viewed on', () => {
+  const a = loadApp(); const cur = a.curIdx();
+  a.use(base({ paycheck: 2000, ccBalances: [{ id: 'c', name: 'C', apr: 0, payment: 100, balanceMonths: { [a.ymKey(cur - 3)]: 5000 } }] })); // made-up
+  a.view(cur);
+  a.window.ccbInput('c', 'payment', '250');
+  const c = a.S.ccBalances[0];
+  assert.equal(a.cardCashPay(c, cur - 1), 100);
+  assert.equal(a.cardCashPay(c, cur), 250);
+  assert.equal(a.balanceFor(c, cur), 5000 - 3 * 100); // earlier months paid the old amount
+  a.S.paycheckFrom = { [a.ymKey(cur)]: 2400 };
+  assert.equal(a.paycheckAt(cur - 1), 2000);
+  assert.equal(a.paycheckAt(cur + 5), 2400);
 });
