@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={SEED,demoSeed,sectionSum,use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,remindersICS,paycheckAt,isPayday,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,lowPoint,remindersICS,paycheckAt,isPayday,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -579,4 +579,20 @@ test('the payment reminders file lists dated payments to the end of next month, 
   assert.ok(!out.includes(`UID:recurring-rn-${ymd}01@cashflow`), 'paid bill left out');
   assert.ok(!out.includes(`${a.ymKey(cur + 2).replace('-', '')}`), 'nothing after next month');
   for (const l of out.split('\r\n')) assert.ok(l.length <= 75, 'line too long: ' + l);
+});
+
+test('the lowest point is the day in the next 30 that checking gets closest to $0', () => {
+  const a = loadApp(); const t = a.todayNum();
+  // made-up: a balance of 500 today, a 450 bill in 3 days, then paydays bring it back up
+  const rb = { at: n => n < t + 3 ? 500 : n < t + 10 ? 50 : 900 };
+  assert.equal(JSON.stringify(a.lowPoint(rb, t)), JSON.stringify({ n: t + 3, v: 50 }));
+  assert.equal(a.lowPoint({ at: () => 200 }, t).n, t); // flat: today
+});
+
+test('an extra $100 a month pays a card off sooner with less interest', () => {
+  const a = loadApp(); const cur = a.curIdx();
+  a.use(base({ ccBalances: [{ id: 'c', name: 'C', apr: 24, payment: 300, balanceMonths: { [a.ymKey(cur)]: 2400 } }] })); // made-up
+  const c = a.S.ccBalances[0], p = a.payoffPlan(c, cur, 0), q = a.payoffPlan(c, cur, 0, 100);
+  assert.equal(p.state, 'ok'); assert.equal(q.state, 'ok');
+  assert.ok(q.n < p.n && q.paid < p.paid);
 });
