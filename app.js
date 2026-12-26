@@ -32,6 +32,8 @@
 //   checking      - checking balance and the date you entered it
 //   merchantMap, imported - what the statement import remembers
 //   version       - which version of this layout the data follows (DATA_VERSION)
+//   paid          - bills a bank statement showed as paid: {"sect|id|YYYY-MM": "YYYY-MM-DD"}
+//                   (see occKey)
 //   goals         - your goals, in your order: [{id, kind:'card'|'save', name, cardId,
 //                   amount, saved, by:'YYYY-MM'}] (see the GOALS block)
 //   lastExport    - date of your last backup
@@ -412,6 +414,10 @@ function normalize(s){
     by:/^\d{4}-(0[1-9]|1[0-2])$/.test(String(g.by||''))?String(g.by):'',
   }));
   if(!s.imported||typeof s.imported!=='object')s.imported={};
+  // Bills marked paid by a statement import: only well-formed keys and real dates are kept.
+  {const src=s.paid&&typeof s.paid==='object'&&!Array.isArray(s.paid)?s.paid:{},out={};
+   Object.keys(src).slice(0,5000).forEach(k=>{const v=String(src[k]);if(/^(affirm|payin4|recurring|oneoff|cardpay)\|[A-Za-z0-9_-]{1,40}\|\d{4}-\d{2}(-\d{2})?$/.test(k)&&/^\d{4}-\d{2}-\d{2}$/.test(v))out[k]=v;});
+   s.paid=out;}
   if(s.lastExport!=null&&!/^\d{4}-\d{2}-\d{2}$/.test(String(s.lastExport)))delete s.lastExport;
   s.version=DATA_VERSION;
   return s;
@@ -824,8 +830,15 @@ function calItems(vi){
     out.push({sect:'cardpay',id:c.id,name:c.name+' payment',amount:amt,day,variable:false,est:false,
       dueTag:day!==due&&due!=null?`auto · due ${MON[m]} ${due}`:''});
   });
+  // Bills a bank statement showed as paid: when, so the checking projection doesn't take them
+  // out again.
+  const paid=S.paid||{};
+  out.forEach(i=>{const k=occKey(i,vi);if(Object.prototype.hasOwnProperty.call(paid,k)){i.paidOn=paid[k];i.dueTag=(i.dueTag?i.dueTag+' · ':'')+'paid '+fmtDay(isoDayNum(paid[k]));}});
   return out;
 }
+// The key for one bill in one month, e.g. "recurring|x1a2b3c|2027-01". Pay in 4 can have
+// two payments in a month, so its key also has the day.
+function occKey(i,vi){return i.sect+'|'+i.id+'|'+ymKey(vi)+(i.sect==='payin4'&&i.day!=null?'-'+String(i.day).padStart(2,'0'):'');}
 // Each paycheck covers the bills due from that payday until the next one. That
 // window usually runs 14 days, so the last check of a month covers early next-month bills
 // (e.g. the Sep 18 check pays Oct 1 rent) — hence pooling two months of items.
@@ -971,7 +984,9 @@ function runningBalance(untilN){
     const {y,m}=idxToYM(vi);
     paydaysIn(vi).forEach(dd=>add(dayNum(y,m,dd),{kind:'pay',amount:paycheckFor(vi)}));
     // Purchases imported from a bank statement already happened, so they are not bills to come.
-    calItems(vi).forEach(i=>{if(i.day!=null&&!i.bought)add(dayNum(y,m,i.day),Object.assign({kind:'bill'},i));});
+    // A bill the statement showed as paid counts on the day it was paid: if that is on or before
+    // the balance's date, it's already in the balance.
+    calItems(vi).forEach(i=>{if(i.day!=null&&!i.bought)add(i.paidOn?isoDayNum(i.paidOn):dayNum(y,m,i.day),Object.assign({kind:'bill'},i));});
   }
   let bal=Number(S.checking.amount);const daily=[{n:start,bal}];
   for(let n=start+1;n<=end;n++){(ev[n]||[]).forEach(e=>{bal+=e.kind==='pay'?e.amount:-e.amount;});daily.push({n,bal});}
@@ -984,13 +999,13 @@ window.setChecking=()=>{const el=document.getElementById('homeBal');const v=el?e
 // Dated items due between two days, soonest first.
 function upcomingBills(fromN,toN){
   const out=[],a=dayNumToDate(fromN),b=dayNumToDate(toN);
-  for(let vi=mi(a.y,a.m);vi<=mi(b.y,b.m);vi++){const {y,m}=idxToYM(vi);calItems(vi).forEach(i=>{if(i.day==null||i.bought)return;const n=dayNum(y,m,i.day);if(n>=fromN&&n<=toN)out.push(Object.assign({n},i));});}
+  for(let vi=mi(a.y,a.m);vi<=mi(b.y,b.m);vi++){const {y,m}=idxToYM(vi);calItems(vi).forEach(i=>{if(i.day==null||i.bought||i.paidOn)return;const n=dayNum(y,m,i.day);if(n>=fromN&&n<=toN)out.push(Object.assign({n},i));});}
   return out.sort((x,z)=>x.n-z.n||z.amount-x.amount);
 }
 // ========== HOME TAB ==========
 // One line in a list of bills: optional date, colored dot, name, amount.
 function billRow(i,dateTxt){
-  return `<div class="dit"><span class="nm">${dateTxt?`<span class="pcdt">${dateTxt}</span>`:''}<span class="pd" style="background:${META[i.sect].col}"></span><span class="nmx">${esc(i.name)}${i.est?'<span class="est">est</span>':''}${i.dueTag?`<span class="est">${i.dueTag}</span>`:''}</span></span><span class="vl">${fmt(i.amount)}</span></div>`;
+  return `<div class="dit"><span class="nm">${dateTxt?`<span class="pcdt">${dateTxt}</span>`:''}<span class="pd" style="background:${META[i.sect].col}"></span><span class="nmx">${esc(i.name)}${i.est?'<span class="est">est</span>':''}${i.dueTag?`<span class="est">${esc(i.dueTag)}</span>`:''}</span></span><span class="vl">${fmt(i.amount)}</span></div>`;
 }
 // When you're short, show the biggest costs behind it.
 function whyShort(items,when){
@@ -2382,20 +2397,23 @@ function parseChaseCSV(text){
   const rows=csvParse(text);
   if(rows.length<2)return null;
   const hdr=rows[0].map(h=>h.trim().toLowerCase());
-  const ix={det:hdr.indexOf('details'),date:hdr.indexOf('posting date'),desc:hdr.indexOf('description'),amt:hdr.indexOf('amount'),type:hdr.indexOf('type'),cat:hdr.indexOf('category')};
+  const ix={det:hdr.indexOf('details'),date:hdr.indexOf('posting date'),desc:hdr.indexOf('description'),amt:hdr.indexOf('amount'),type:hdr.indexOf('type'),cat:hdr.indexOf('category'),bal:hdr.indexOf('balance')};
   if(ix.date<0||ix.desc<0||ix.amt<0)return null;
   const existing=new Set((S.oneoff||[]).map(it=>(it.date||'')+'|'+(Number(it.amount)||0).toFixed(2)));
   const lastDest={};
-  const txns=[];let credits=0;
+  const txns=[],all=[];let credits=0;
   for(let i=1;i<rows.length;i++){
     const r=rows[i];if(r.length<=Math.max(ix.date,ix.desc,ix.amt))continue;
     const det=(ix.det>=0?String(r[ix.det]):'').trim().toUpperCase();
     const amtRaw=Number(String(r[ix.amt]).replace(/[$,]/g,''));
     if(!isFinite(amtRaw)||amtRaw===0)continue;
-    if(det==='CREDIT'||amtRaw>0){credits++;continue;}
     const m=String(r[ix.date]).trim().match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
     if(!m)continue;
     const date=m[3]+'-'+m[1].padStart(2,'0')+'-'+m[2].padStart(2,'0');
+    // every row, money in and out, for the balance check; a pending row has no balance
+    const balTxt=ix.bal>=0?String(r[ix.bal]==null?'':r[ix.bal]).replace(/[$,\s]/g,''):'';
+    all.push({n:isoDayNum(date),amt:det==='CREDIT'?Math.abs(amtRaw):amtRaw,bal:balTxt!==''&&isFinite(Number(balTxt))?Number(balTxt):null});
+    if(det==='CREDIT'||amtRaw>0){credits++;continue;}
     const type=(ix.type>=0?String(r[ix.type]):'').trim().toUpperCase();
     const amount=Math.abs(amtRaw);
     const cat=(ix.cat>=0?String(r[ix.cat]||''):'').trim();
@@ -2415,10 +2433,63 @@ function parseChaseCSV(text){
     const bill=was&&everydayBills().find(x=>x.id===was),k=date.slice(0,7);
     const fill=!!(bill&&!discRows(bill,k).some(r=>r.date===date&&r.name===name&&Math.abs((Number(r.amount)||0)-amount)<0.005)&&discEarlier(bill,k)+0.004>=amount);
     if(fill)txns.push({date,name,key,amount,cat,group:'buy',dest:bill.id,fill:true,why:'already counted, adds the detail',sel:true});
-    else txns.push({date,name,key,amount,cat,group,dest:guessDest(name,cat),why:dup?'already imported or a similar entry exists':why,sel:group==='buy'&&!dup});
+    else txns.push({date,name,key,amount,cat,group,dup,dest:guessDest(name,cat),why:dup?'already imported or a similar entry exists':why,sel:group==='buy'&&!dup});
   }
-  txns.sort((a,b)=>a.group===b.group?(a.date<b.date?1:-1):(a.group==='buy'?-1:1));
-  return {txns,credits};
+  // Rows that look like a bill you already track: mark that bill paid instead of adding them.
+  const used=new Set();
+  txns.forEach(t=>{
+    if(t.fill||t.dup)return;
+    if(t.group!=='skip'&&t.dest!=='oneoff')return;
+    const hit=matchBill(t,t.group==='skip',used);
+    if(!hit)return;
+    used.add(hit.key);
+    Object.assign(t,{group:'paid',dest:'paid',match:hit,sel:true,why:''});
+  });
+  const order={paid:0,buy:1,skip:2};
+  txns.sort((a,b)=>a.group===b.group?(a.date<b.date?1:-1):order[a.group]-order[b.group]);
+  return {txns,credits,bal:statementBalance(all)};
+}
+// The checking balance a statement shows: the newest balance in the file, less any pending
+// rows (they have no balance yet). Only offered if every balance in the file follows from the
+// one before it; otherwise ok is false and nothing is changed.
+function statementBalance(all){
+  const posted=all.filter(r=>r.bal!=null);
+  if(!posted.length)return null;
+  // Chase lists newest first; check the dates rather than assume it
+  const ord=all[0].n>=all[all.length-1].n?posted.slice().reverse():posted;
+  let ok=true;
+  for(let i=1;i<ord.length;i++)if(Math.abs(ord[i].bal-(ord[i-1].bal+ord[i].amt))>0.005){ok=false;break;}
+  const pending=Math.round(all.filter(r=>r.bal==null).reduce((t,r)=>t+r.amt,0)*100)/100;
+  const n=Math.max(...all.map(r=>r.n)),t=dayNumToDate(n);
+  const date=t.y+'-'+String(t.m+1).padStart(2,'0')+'-'+String(t.d).padStart(2,'0');
+  const newer=!!(S.checking&&S.checking.date&&S.checking.amount!=null&&isoDayNum(S.checking.date)>n);
+  return {ok,posted:ord[ord.length-1].bal,pending,amount:Math.round((ord[ord.length-1].bal+pending)*100)/100,date,newer,sel:ok&&!newer};
+}
+// Words in a bill's name that a bank description might contain ("Xcel Energy" for Energy).
+const BILL_STOP=new Set(['payment','payments','card','loan','bill','monthly','credit','plan','fund','with','from']);
+function billWords(name){return String(name).toLowerCase().replace(/\(.*?\)/g,' ').split(/[^a-z]+/).filter(w=>w.length>=4&&!BILL_STOP.has(w));}
+// The bill a statement row most likely paid: due within 7 days of the row's date, not marked
+// paid yet, and the same amount (within $1). A row the bank calls an autopay or debt payment
+// (byName) can also match a bill by its name, for a card or bill paid a different amount than
+// planned. A purchase needs the amount to match. Returns {key, name, n} or null.
+function matchBill(t,byName,used){
+  const n0=isoDayNum(t.date),v0=monthStartIdx(t.date.slice(0,7)),desc=t.name.toLowerCase();
+  let best=null;
+  for(let v=v0-1;v<=v0+1;v++){
+    const {y,m}=idxToYM(v);
+    calItems(v).forEach(i=>{
+      if(i.day==null||i.bought||i.paidOn)return;
+      const key=occKey(i,v);if(used.has(key))return;
+      const n=dayNum(y,m,i.day),dd=Math.abs(n-n0);if(dd>7)return;
+      const amtOk=Math.abs(i.amount-t.amount)<=1;
+      const nameOk=byName&&billWords(i.name).some(w=>desc.includes(w));
+      if(!amtOk&&!nameOk)return;
+      // best: amount and name; then amount only; then name only; nearest date breaks ties
+      const score=amtOk&&nameOk?0:amtOk?1:2;
+      if(!best||score<best.score||(score===best.score&&dd<best.dd))best={key,name:i.name,n,score,dd};
+    });
+  }
+  return best&&{key:best.key,name:best.name,n:best.n};
 }
 // The statement currently being reviewed.
 let IMP=null;
@@ -2426,34 +2497,45 @@ let IMP=null;
 function impRender(){
   let bg=document.getElementById('impModal');
   if(!bg){bg=document.createElement('div');bg.className='modal-bg';bg.id='impModal';document.body.appendChild(bg);}
-  const buys=IMP.txns.filter(t=>t.group==='buy'),skips=IMP.txns.filter(t=>t.group==='skip');
+  const buys=IMP.txns.filter(t=>t.group==='buy'),skips=IMP.txns.filter(t=>t.group==='skip'),paids=IMP.txns.filter(t=>t.group==='paid');
   const selected=IMP.txns.filter(t=>t.sel),sum=selected.reduce((s,t)=>s+t.amount,0);
-  const bills=everydayBills();
+  const bills=everydayBills(),B=IMP.bal,balOn=!!(B&&B.ok&&B.sel);
   const rowHTML=t=>{const i=IMP.txns.indexOf(t);
-    const sel=`<select data-change="impDest(${i},this.value)" title="Where this goes"><option value="oneoff"${t.dest==='oneoff'?' selected':''}>One-time payment</option>${bills.map(b=>`<option value="${b.id}"${t.dest===b.id?' selected':''}>${esc(b.name)}</option>`).join('')}</select>`;
+    const sel=`<select data-change="impDest(${i},this.value)" title="Where this goes">${t.match?`<option value="paid"${t.dest==='paid'?' selected':''}>Paid: ${esc(t.match.name)} (${fmtDay(t.match.n)})</option>`:''}<option value="oneoff"${t.dest==='oneoff'?' selected':''}>One-time payment</option>${bills.map(b=>`<option value="${esc(b.id)}"${t.dest===b.id?' selected':''}>${esc(b.name)}</option>`).join('')}</select>`;
     return `<div class="imp-row${t.sel?'':' off'}"><input type="checkbox" ${t.sel?'checked':''} data-change="impToggle(${i})" aria-label="Import this row"><span class="d">${fmtDate(t.date)}</span><span class="n">${esc(t.name)}${t.why?` <span class="why">${esc(t.why)}</span>`:''}</span>${sel}<span class="a">${fmt(t.amount)}</span></div>`;};
   bg.innerHTML=`<div class="modal">
     <h2>Import bank statement</h2>
     <p class="ph">Pick where each purchase goes. Sending groceries, gas, or dining to that everyday bill counts it toward the month's spending instead of adding it on top of your estimate. Only the date, name, and amount are kept, and nothing leaves this device.${IMP.credits?` ${IMP.credits} deposit/credit row${IMP.credits>1?'s':''} ignored.`:''}</p>
+    ${B?(B.ok?`<label class="imp-row imp-bal${balOn?'':' off'}"><input type="checkbox" ${balOn?'checked':''} data-change="impBal(this.checked)" aria-label="Update checking balance"><span class="n">Update checking to <strong>${fmt(B.amount)}</strong> as of ${fmtDay(isoDayNum(B.date))}<span class="why">${B.pending?`newest balance ${fmt(B.posted)}, ${B.pending<0?'minus':'plus'} ${fmt(Math.abs(B.pending))} pending`:'newest balance in the file'}${B.newer?` · your saved balance (${fmtDay(isoDayNum(S.checking.date))}) is newer`:''}</span></span></label>`
+      :`<div class="imp-bal warnt">The balances in this file don't add up row to row, so your checking balance was not changed. Enter it yourself in Settings.</div>`):''}
+    ${paids.length?`<div class="imp-grp"><span>Bills paid (${paids.length}) — marked paid so they aren't counted again</span><span><button class="lnk" data-click="impSet('paid',true)">all</button> · <button class="lnk" data-click="impSet('paid',false)">none</button></span></div>
+    <div class="imp-list">${paids.map(rowHTML).join('')}</div>`:''}
     <div class="imp-grp"><span>Purchases (${buys.length})</span><span><button class="lnk" data-click="impSet('buy',true)">all</button> · <button class="lnk" data-click="impSet('buy',false)">none</button></span></div>
     <div class="imp-list">${buys.map(rowHTML).join('')||'<div class="empty">No purchases found.</div>'}</div>
     ${skips.length?`<div class="imp-grp"><span>Skipped — likely tracked elsewhere (${skips.length})</span><span><button class="lnk" data-click="impSet('skip',true)">all</button> · <button class="lnk" data-click="impSet('skip',false)">none</button></span></div>
     <div class="imp-list">${skips.map(rowHTML).join('')}</div>`:''}
     <div class="note-block">The app remembers your choice for each merchant next time. You can delete the CSV after importing.</div>
-    <div class="imp-foot"><span class="imp-sum">${selected.length} selected · ${fmt(sum)}</span><span style="display:flex;gap:8px"><button class="btn sm" data-click="impClose()">Cancel</button><button class="btn" data-click="impCommit()" ${selected.length?'':'disabled'}>Add selected</button></span></div>
+    <div class="imp-foot"><span class="imp-sum">${selected.length} selected · ${fmt(sum)}${balOn?' · checking updated':''}</span><span style="display:flex;gap:8px"><button class="btn sm" data-click="impClose()">Cancel</button><button class="btn" data-click="impCommit()" ${selected.length||balOn?'':'disabled'}>${selected.length?'Add selected':'Update balance'}</button></span></div>
   </div>`;
 }
 // Tick or untick a row; change where a row goes; tick or untick a whole group; close the
 // dialog.
 window.impToggle=i=>{IMP.txns[i].sel=!IMP.txns[i].sel;impRender();};
 window.impDest=(i,v)=>{IMP.txns[i].dest=v;};
+window.impBal=v=>{if(IMP&&IMP.bal&&IMP.bal.ok)IMP.bal.sel=!!v;impRender();};
 window.impSet=(g,v)=>{IMP.txns.forEach(t=>{if(t.group===g)t.sel=v;});impRender();};
 window.impClose=()=>{IMP=null;const m=document.getElementById('impModal');if(m)m.remove();};
 // Imports the ticked rows: adds each to an everyday budget's logged spending or to One-time
 // payments, remembers the choice for that merchant, and records the row so it isn't imported
 // twice.
 window.impCommit=()=>{
+  if(!IMP)return;
+  // keep a copy of the data from before, so "Undo last import" in Settings can put it back
+  const before=JSON.stringify({at:todayISO(),data:S});
+  Promise.resolve().then(()=>store.set(PREV_KEY,before)).catch(()=>{});
+  if(IMP.bal&&IMP.bal.ok&&IMP.bal.sel)S.checking={amount:IMP.bal.amount,date:IMP.bal.date};
   IMP.txns.filter(t=>t.sel).forEach(t=>{
+    if(t.dest==='paid'&&t.match){S.paid[t.match.key]=t.date;S.imported[t.key]=todayISO();return;}
     const it=t.dest!=='oneoff'&&S.recurring.find(x=>x.id===t.dest);
     // A purchase already in this budget's total: add its row only, the total stays the same.
     if(t.fill&&it&&t.dest===S.merchantMap[t.name]){
@@ -2483,7 +2565,7 @@ document.getElementById('stmtFile').onchange=e=>{
   const f=e.target.files[0];if(!f)return;
   if(tooBig(f)){e.target.value='';return;}
   const rd=new FileReader();
-  rd.onload=()=>{const res=parseChaseCSV(rd.result);if(!res||!res.txns.length){showModal('<h2>No transactions found</h2><p class="ph">Make sure this is a Chase account-activity CSV download. Nothing was changed.</p><div class="imp-foot"><span></span><button class="btn" data-click="closeModal()">OK</button></div>');return;}IMP=res;impRender();};
+  rd.onload=()=>{const res=parseChaseCSV(rd.result);if(!res||(!res.txns.length&&!res.bal)){showModal('<h2>No transactions found</h2><p class="ph">Make sure this is a Chase account-activity CSV download. Nothing was changed.</p><div class="imp-foot"><span></span><button class="btn" data-click="closeModal()">OK</button></div>');return;}IMP=res;impRender();};
   rd.readAsText(f);e.target.value='';
 };
 
@@ -2494,7 +2576,7 @@ document.getElementById('stmtFile').onchange=e=>{
 // and the listeners below carry it out. Only the functions named in ACTIONS can be called,
 // and only with plain values: quoted text, numbers, true/false, this.value, this.checked or
 // event. Anything else is ignored, so text that slips into the page cannot run as code.
-const ACTIONS=['addItem','goalAdd','goalDel','goalEdit','goalMove','goalSet','adjModeChanged','cancelEdit','ccbAdd','ccbAuto','ccbBalInput','ccbDel','ccbDueAll','ccbDueInput','ccbInput','ccbMonthInput','closeModal','commitEdit','confirmImport','del','delBill','discAdd','discClearEarlier','discDel','discSave','doExport','hideBanner','impClose','impCommit','impDest','impSet','impToggle','logWhat','openLog','projHover','projHoverOut','projMove','restorePrev','saveLog','selectMonth','setChargeCard','setChecking','setEditType','setPayoffStrategy','setView','startEdit','toggleAdd','toggleDone','toggleOn'];
+const ACTIONS=['addItem','impBal','goalAdd','goalDel','goalEdit','goalMove','goalSet','adjModeChanged','cancelEdit','ccbAdd','ccbAuto','ccbBalInput','ccbDel','ccbDueAll','ccbDueInput','ccbInput','ccbMonthInput','closeModal','commitEdit','confirmImport','del','delBill','discAdd','discClearEarlier','discDel','discSave','doExport','hideBanner','impClose','impCommit','impDest','impSet','impToggle','logWhat','openLog','projHover','projHoverOut','projMove','restorePrev','saveLog','selectMonth','setChargeCard','setChecking','setEditType','setPayoffStrategy','setView','startEdit','toggleAdd','toggleDone','toggleOn'];
 // The Bills edit form: the "moved to day" box is only usable when "Moved to day" is chosen.
 function adjModeChanged(v){document.getElementById('ed_adjday').disabled=v!=='move';}
 window.adjModeChanged=adjModeChanged;

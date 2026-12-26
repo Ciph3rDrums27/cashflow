@@ -9,7 +9,7 @@ import vm from 'node:vm';
 function loadApp() {
   let js = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={parseChaseCSV,backupProblem,normalize,DATA_VERSION,impCommit(){window.impCommit();},setIMP(v){IMP=v;},logPurchase,discChange,discEarlier,discRows,runningBalance,upcomingBills,calItems,curIdx,ymKey,todayNum,todayISO,
+  js += `\nglobalThis.app={parseChaseCSV,backupProblem,normalize,DATA_VERSION,isoDayNum,impCommit(){window.impCommit();},setIMP(v){IMP=v;},logPurchase,discChange,discEarlier,discRows,runningBalance,upcomingBills,calItems,curIdx,ymKey,todayNum,todayISO,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S}};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
@@ -150,4 +150,105 @@ test('a backup from a newer version of the app is refused; anything else that is
   assert.equal(a.backupProblem({ recurring: [], version: 1 }), '');
   assert.equal(a.backupProblem({ recurring: [], version: 2 }), 'newer');
   assert.equal(a.backupProblem({ recurring: [], version: '9' }), '');  // not a whole number: treated as old
+});
+
+// ----- Checking balance from the statement (made-up amounts) -----
+test('the statement sets checking to its newest balance, less pending rows, when every balance adds up', () => {
+  const a = loadApp(); a.use(budgets());
+  const r = a.parseChaseCSV(`${HEAD}
+DEBIT,11/06/2026,Corner Shop,-15.00,DEBIT_CARD,,,
+DEBIT,11/05/2026,Big Box,-25.00,DEBIT_CARD,975.00,,
+CREDIT,11/04/2026,Employer Payroll,500.00,ACH_CREDIT,1000.00,,
+DEBIT,11/03/2026,Wing Place,-40.00,DEBIT_CARD,500.00,,`);
+  assert.equal(r.bal.ok, true);
+  assert.equal(r.bal.posted, 975);
+  assert.equal(r.bal.pending, -15);
+  assert.equal(r.bal.amount, 960);
+  assert.equal(r.bal.date, '2026-11-06');
+  assert.equal(r.bal.sel, true);
+  a.setIMP(r);
+  r.txns.forEach(t => { t.sel = false; });
+  try { a.impCommit(); } catch (e) { /* drawing the page is not available in tests */ }
+  assert.equal(JSON.stringify(a.S.checking), JSON.stringify({ amount: 960, date: '2026-11-06' }));
+});
+
+test('balances that do not add up row to row are never used', () => {
+  const a = loadApp(); a.use({ ...budgets(), checking: { amount: 123, date: '2026-11-01' } });
+  const r = a.parseChaseCSV(`${HEAD}
+DEBIT,11/05/2026,Big Box,-25.00,DEBIT_CARD,900.00,,
+DEBIT,11/03/2026,Wing Place,-40.00,DEBIT_CARD,500.00,,`);
+  assert.equal(r.bal.ok, false);
+  assert.equal(r.bal.sel, false);
+  a.setIMP(r); r.bal.sel = true; // even if forced on
+  try { a.impCommit(); } catch (e) {}
+  assert.equal(a.S.checking.amount, 123);
+});
+
+test('a saved balance newer than the file is left alone unless you tick the box', () => {
+  const a = loadApp(); a.use({ ...budgets(), checking: { amount: 50, date: '2026-11-20' } });
+  const r = a.parseChaseCSV(`${HEAD}
+DEBIT,11/05/2026,Big Box,-25.00,DEBIT_CARD,475.00,,
+DEBIT,11/03/2026,Wing Place,-40.00,DEBIT_CARD,500.00,,`);
+  assert.equal(r.bal.ok, true);
+  assert.equal(r.bal.newer, true);
+  assert.equal(r.bal.sel, false);
+});
+
+// ----- Bills paid (made-up bills; dates in the current month so the plan lists them) -----
+const paidSetup = a => {
+  const cur = a.curIdx(), k = a.ymKey(cur), [y, m] = k.split('-');
+  a.use({ ...budgets(),
+    recurring: [...budgets().recurring, { id: 'ph', name: 'Phone', amount: 80, day: 15 }, { id: 'en', name: 'Energy', amount: 90, day: 18, variable: true }],
+    ccBalances: [{ id: 'sc', name: 'Shop Card', apr: 20, payment: 100, dueDay: 20, balanceMonths: { [k]: 2000 } }] });
+  return { k, d: dd => `${m}/${String(dd).padStart(2, '0')}/${y}`, iso: dd => `${k}-${String(dd).padStart(2, '0')}` };
+};
+
+test('autopay rows mark the matching bill paid: same amount, or the name for a different amount', () => {
+  const a = loadApp(); const { k, d } = paidSetup(a);
+  const r = a.parseChaseCSV(`${HEAD}
+DEBIT,${d(19)},Shopcard Payment,-250.00,ACH_DEBIT,,,
+DEBIT,${d(19)},Shop Mart,-100.00,DEBIT_CARD,,,
+DEBIT,${d(17)},Xcel Energy Autopay,-104.20,ACH_DEBIT,,,
+DEBIT,${d(14)},Mobile Co Autopay,-80.00,ACH_DEBIT,,,`);
+  const by = Object.fromEntries(r.txns.map(t => [t.name, t]));
+  assert.equal(by['Mobile Co Autopay'].group, 'paid');
+  assert.equal(by['Mobile Co Autopay'].match.key, `recurring|ph|${k}`);     // same amount
+  assert.equal(by['Xcel Energy Autopay'].match.key, `recurring|en|${k}`);   // different amount, matched by name
+  assert.equal(by['Shopcard Payment'].match.key, `cardpay|sc|${k}`);        // paid more than planned, matched by name
+  assert.equal(by['Shop Mart'].group, 'buy');                               // a purchase never matches by name alone
+  assert.equal(by['Shop Mart'].match, undefined);
+});
+
+test('an exact amount wins over a nearby estimate of about the same size', () => {
+  const a = loadApp(); const { k, d } = paidSetup(a);
+  a.S.recurring.push({ id: 'el', name: 'Electric', amount: 85, day: 14, variable: true, on: true, months: {}, monthAdj: {}, amountFrom: {}, spent: {}, logged: {} });
+  const r = a.parseChaseCSV(`${HEAD}
+DEBIT,${d(14)},Mobile Co Autopay,-80.00,ACH_DEBIT,,,`);
+  assert.equal(r.txns[0].match.key, `recurring|ph|${k}`);
+});
+
+test('a bill marked paid is not counted again, and leaves the bills still to come', () => {
+  const a = loadApp(); const { k, d, iso } = paidSetup(a);
+  a.S.checking = { amount: 1000, date: iso(14) };
+  const t16 = a.isoDayNum(iso(16));
+  assert.equal(a.runningBalance(t16).at(t16), 1000 - 80, 'before: the phone bill on the 15th comes out');
+  const r = a.parseChaseCSV(`${HEAD}
+DEBIT,${d(14)},Mobile Co Autopay,-80.00,ACH_DEBIT,1000.00,,`);
+  a.setIMP(r); r.bal.sel = false;
+  try { a.impCommit(); } catch (e) {}
+  assert.equal(a.S.paid[`recurring|ph|${k}`], iso(14));
+  assert.equal(a.runningBalance(t16).at(t16), 1000, 'after: paid on the 14th, already in the balance');
+  assert.ok(!a.upcomingBills(t16 - 2, t16).some(i => i.id === 'ph'), 'not listed as due');
+  // importing the same file again finds nothing new to mark
+  const again = a.parseChaseCSV(`${HEAD}
+DEBIT,${d(14)},Mobile Co Autopay,-80.00,ACH_DEBIT,1000.00,,`);
+  assert.ok(!again.txns.some(t => t.group === 'paid'));
+});
+
+test('paid marks from saved data are checked: only known sections, safe ids and real dates', () => {
+  const a = loadApp();
+  const s = a.normalize({ paid: { 'recurring|ph|2043-05': '2043-05-14', 'payin4|p1|2043-05-09': '2043-05-09', 'evil|x|2043-05': '2043-05-01',
+    'recurring|a b|2043-05': '2043-05-01', 'cardpay|c|2043-05': '<b>', '__proto__': '2043-05-01' } });
+  assert.equal(JSON.stringify(s.paid), JSON.stringify({ 'recurring|ph|2043-05': '2043-05-14', 'payin4|p1|2043-05-09': '2043-05-09' }));
+  assert.equal(JSON.stringify(a.normalize({ paid: ['x'] }).paid), '{}');
 });
