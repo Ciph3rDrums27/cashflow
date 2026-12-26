@@ -14,7 +14,7 @@ const appJs = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 function loadApp() {
   let js = appJs;
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,renderSections,parseChaseCSV,impRender,setIMP(v){IMP=v;},guessDest,runAction,ACTIONS,window,
+  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,renderSections,remindersICS,parseChaseCSV,impRender,setIMP(v){IMP=v;},guessDest,runAction,ACTIONS,window,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},
     edit(sect,id){editing={sect,id};},next(){selIdx=curIdx()+1;},showAll(){SECTKEYS.forEach(k=>{doneOpen[k]=true;addOpen[k]=true;});addOpen.disc=true;},get S(){return S}};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
@@ -251,4 +251,14 @@ test('the action runner only calls listed functions with plain values', () => {
   calls.length = 0;
   for (const bad of ['secret()', 'alert(1)', 'del(document.cookie)', "del('a');secret()", 'del(secret())', "del('a',)", 'constructor()', '__proto__()', "del('a'", 'del']) a.runAction(el, ev, bad);
   assert.deepEqual(calls, [], 'nothing outside the list, and no expressions, may run');
+});
+
+test('a hostile bill name cannot add its own lines to the payment reminders file', () => {
+  const a = loadApp();
+  const k = a.ymKey(a.curIdx() + 1);
+  a.use({ recurring: [{ id: 'r1', name: 'X\r\nEND:VEVENT\r\nBEGIN:VEVENT\r\nSUMMARY:fake;a,b\\', amount: 5, day: 10 }] });
+  const lines = a.remindersICS().split('\r\n');
+  assert.equal(lines.filter(l => l === 'BEGIN:VEVENT').length, lines.filter(l => l.startsWith('UID:')).length, 'one event per payment');
+  assert.ok(!lines.some(l => l.startsWith('SUMMARY:fake')), 'name started a line of its own');
+  assert.ok(lines.some(l => l.includes('fake\\;a\\,b\\\\')), 'special characters escaped');
 });

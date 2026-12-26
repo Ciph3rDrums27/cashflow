@@ -10,7 +10,7 @@ function loadApp() {
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
   js += `\nglobalThis.app={SEED,demoSeed,sectionSum,use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},get S(){return S},window,view(v){selIdx=v;},
     curIdx,mi,ymKey,normalize,incomeFor,paycheckFor,paydaysIn,cardCashPay,cardPaymentTotal,balanceFor,payoffPlan,
-    calItems,paycheckPeriods,paycheckAt,isPayday,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
+    calItems,paycheckPeriods,remindersICS,paycheckAt,isPayday,isBankHoliday,dupBills,goalPlan,monthEndNum,paydaysBetween,nextPayday,cardSafePay,safeNote,checkEnds,keepFor,rankCards,setStrategy(v){payoffStrategy=v;},evalItem,amountAt,cashOut,runningBalance,dayNum,todayNum,isoDayNum,todayISO};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
   const ctx = {
     console, setTimeout, clearTimeout, Promise, Date, Math, JSON, Number, String, Object, Array, Set,
@@ -565,4 +565,18 @@ test('paycheck and card payment changes apply from the month being viewed on', (
   a.S.paycheckFrom = { [a.ymKey(cur)]: 2400 };
   assert.equal(a.paycheckAt(cur - 1), 2000);
   assert.equal(a.paycheckAt(cur + 5), 2400);
+});
+
+test('the payment reminders file lists dated payments to the end of next month, without paid ones', () => {
+  const a = loadApp(); const cur = a.curIdx(); const nk = a.ymKey(cur + 1);
+  a.use(base({ recurring: [{ id: 'rn', name: 'Rent', amount: 1200, day: 1 }, { id: 'ph', name: 'Phone', amount: 80, day: 15 }] })); // made-up
+  a.S.paid = { [`recurring|rn|${nk}`]: nk + '-01' };
+  const out = a.remindersICS();
+  assert.ok(out.startsWith('BEGIN:VCALENDAR\r\n') && out.endsWith('END:VCALENDAR\r\n'));
+  const ymd = nk.replace('-', '');
+  assert.ok(out.includes(`DTSTART;VALUE=DATE:${ymd}15`), 'next month phone bill');
+  assert.ok(out.includes('SUMMARY:Phone · $80.00'));
+  assert.ok(!out.includes(`UID:recurring-rn-${ymd}01@cashflow`), 'paid bill left out');
+  assert.ok(!out.includes(`${a.ymKey(cur + 2).replace('-', '')}`), 'nothing after next month');
+  for (const l of out.split('\r\n')) assert.ok(l.length <= 75, 'line too long: ' + l);
 });
