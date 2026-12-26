@@ -14,7 +14,7 @@ const appJs = readFileSync(new URL('../app.js', import.meta.url), 'utf8');
 function loadApp() {
   let js = appJs;
   js = js.replace(/\nload\(\);\s*$/, '\n'); // don't boot the UI
-  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,renderSections,guessDest,runAction,ACTIONS,window,
+  js += `\nglobalThis.app={esc,normalize,curIdx,ymKey,SECTKEYS,sectionHTML,discSectionHTML,renderCardBalances,renderCoverage,renderGoals,renderSections,parseChaseCSV,impRender,setIMP(v){IMP=v;},guessDest,runAction,ACTIONS,window,
     use(d){S=normalize(JSON.parse(JSON.stringify(d)));selIdx=curIdx();return S;},
     edit(sect,id){editing={sect,id};},next(){selIdx=curIdx()+1;},showAll(){SECTKEYS.forEach(k=>{doneOpen[k]=true;addOpen[k]=true;});addOpen.disc=true;},get S(){return S}};`;
   const el = () => ({ classList: { toggle() {}, add() {}, remove() {} }, style: {}, dataset: {}, value: '', firstChild: {}, addEventListener() {} });
@@ -177,6 +177,22 @@ test('a hostile backup cannot inject HTML into the grouped Bills and Cards lists
     }
     assert.ok(a.drawn('sections').includes('May be counted twice'), 'the counted-twice note is shown');
   }
+});
+
+test('the statement review cannot be used to inject HTML through bill, budget or merchant names', () => {
+  const a = loadApp();
+  const k = a.ymKey(a.curIdx()), [y, m] = k.split('-');
+  a.use({ recurring: [{ id: 'r1', name: EVIL, amount: 80, day: 15 }, { id: 'r2', name: EVIL, amount: 300, day: null, variable: true }],
+    checking: { amount: 5, date: '2099-01-01' } });
+  const r = a.parseChaseCSV(`Details,Posting Date,Description,Amount,Type,Balance,Check or Slip #
+DEBIT,${m}/16/${y},"${EVIL.replace(/"/g, '""')}",-80.00,ACH_DEBIT,100.00,,
+DEBIT,${m}/15/${y},"${EVIL.replace(/"/g, '""')}",-12.00,DEBIT_CARD,180.00,,`);
+  assert.ok(r.txns.some(t => t.group === 'paid'), 'the bill match is in the review');
+  a.setIMP(r); a.impRender();
+  const out = a.drawn('impModal');
+  assert.ok(out.length > 200, 'review drawn');
+  assert.ok(!out.includes('<xss-probe'), 'injected tag in statement review');
+  assert.ok(!out.includes('data-probe="') && !out.includes("data-probe='"), 'broke out of an attribute in statement review');
 });
 
 test('ids from a backup are replaced unless they are plain letters, digits, _ or -', () => {
